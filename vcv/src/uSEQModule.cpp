@@ -112,7 +112,7 @@ struct USeqModule : Module
             {
                 port = p;
                 INFO("uSEQ: listening on ws://127.0.0.1:%d", p);
-                setStatus(string::f("ws://127.0.0.1:%d", p));
+                setStatus(string::f("port %d", p));
                 return;
             }
         }
@@ -167,7 +167,7 @@ struct USeqModule : Module
         outLines.assign(lines.begin(), lines.end());
         outStatus = status;
         if (server.clientCount() > 0)
-            outStatus += "  (connected)";
+            outStatus += " \xc2\xb7 connected";
     }
 
     // ── Audio ────────────────────────────────────────────────────────────
@@ -290,11 +290,12 @@ namespace layout
 const float kMargin    = 3.0f;   // mm
 const float kColPitch  = 12.7f;  // mm between jack columns
 const float kMinWidth  = 40.64f; // mm, 8 HP
-const float kTopY      = 11.0f;  // display top
-const float kDisplayH  = 33.0f;
-const float kHeaderY   = 48.5f;  // column labels
-const float kFirstRowY = 55.0f;
-const float kRowPitch  = 8.6f;
+const float kTopY      = 10.0f;  // display top
+const float kDisplayH  = 24.0f;
+const float kHeaderY   = 38.5f;  // column labels
+const float kFirstRowY = 45.0f;
+const float kRowPitch  = 9.6f;   // leaves a gap between output rings
+const float kRingR     = 4.6f;   // white ring marking an output
 } // namespace layout
 
 // Column descriptors, left to right.
@@ -332,46 +333,120 @@ static Counts countsOf(USeqModule* m)
     return k;
 }
 
-// Panel background drawn in code so it can change width.
+// Emute Lab panel colours (graphics/myriad, Faceplate V5b).
+namespace colours
+{
+static const NVGcolor kPanel = nvgRGB(0x00, 0x00, 0x00);
+static const NVGcolor kPink  = nvgRGB(0xf4, 0xa7, 0xb0); // labels, logo mark
+static const NVGcolor kWhite = nvgRGB(0xff, 0xff, 0xff); // output rings
+} // namespace colours
+
+// Myriad-style LEDs: pink for CV outputs, blue for gate outputs.
+template <typename TBase = GrayModuleLightWidget>
+struct TPinkLight : TBase
+{
+    TPinkLight() { this->addBaseColor(nvgRGB(0xff, 0x2e, 0xa6)); }
+};
+
+// Panel drawn in code (it changes width), in the style of the Emute Lab
+// Myriad faceplate: black, Anybody type in pink, the logo at the top, the
+// module name spaced out at the bottom, white rings marking outputs.
 struct USeqPanel : Widget
 {
     Counts counts;
     float x0Mm = layout::kMargin; // left edge of the first jack column
+    std::shared_ptr<window::Svg> logo;
+
+    USeqPanel()
+    {
+        logo = window::Svg::load(asset::plugin(pluginInstance, "res/emute_logo.svg"));
+    }
 
     void draw(const DrawArgs& args) override
     {
         NVGcontext* vg = args.vg;
         nvgBeginPath(vg);
         nvgRect(vg, 0, 0, box.size.x, box.size.y);
-        nvgFillColor(vg, nvgRGB(0x26, 0x28, 0x2c));
+        nvgFillColor(vg, colours::kPanel);
         nvgFill(vg);
 
-        nvgBeginPath(vg);
-        nvgRect(vg, 0, 0, box.size.x, mm2px(9.f));
-        nvgRect(vg, 0, box.size.y - mm2px(6.5f), box.size.x, mm2px(6.5f));
-        nvgFillColor(vg, nvgRGB(0x3a, 0x3d, 0x44));
-        nvgFill(vg);
-
-        std::shared_ptr<window::Font> font =
-            APP->window->loadFont(asset::system("res/fonts/Nunito-Bold.ttf"));
-        if (!font)
-            return;
-        nvgFontFaceId(vg, font->handle);
-        nvgFillColor(vg, nvgRGB(0xe0, 0xe0, 0xe0));
-        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-
-        nvgFontSize(vg, 14.f);
-        nvgText(vg, box.size.x / 2, mm2px(4.5f), "uSEQ", nullptr);
-
-        nvgFontSize(vg, 8.f);
-        int col = 0;
-        for (int i = 0; i < 4; i++)
+        // Logo, centred between the top screws.
+        if (logo && logo->handle && logo->handle->width > 0)
         {
-            if (counts.c[i] == 0)
+            // Leave the screws (5-10 mm from each edge) clear.
+            const float w = mm2px(std::min(24.f, px2mm(box.size.x) - 22.f));
+            const float s = w / logo->handle->width;
+            nvgSave(vg);
+            nvgTranslate(vg, (box.size.x - w) / 2, mm2px(2.2f));
+            nvgScale(vg, s, s);
+            window::svgDraw(vg, logo->handle);
+            nvgRestore(vg);
+        }
+
+        // Rings around visible output jacks.
+        int col = 0;
+        for (int c = 0; c < 4; c++)
+        {
+            if (counts.c[c] == 0)
                 continue;
-            float x = mm2px(x0Mm + layout::kColPitch * (col + 0.5f));
-            nvgText(vg, x, mm2px(layout::kHeaderY), kColumns[i].label, nullptr);
+            if (!kColumns[c].isInput)
+            {
+                const float x = mm2px(x0Mm + layout::kColPitch * (col + 0.5f));
+                for (int i = 0; i < counts.c[c]; i++)
+                {
+                    nvgBeginPath(vg);
+                    nvgCircle(vg, x, mm2px(layout::kFirstRowY + layout::kRowPitch * i),
+                              mm2px(layout::kRingR));
+                    nvgStrokeColor(vg, colours::kWhite);
+                    nvgStrokeWidth(vg, mm2px(0.35f));
+                    nvgStroke(vg);
+                }
+            }
             col++;
+        }
+
+        // Static instances of the variable Anybody font: nanovg can only
+        // use a variable font's default (Thin) instance.
+        std::shared_ptr<window::Font> font = APP->window->loadFont(
+            asset::plugin(pluginInstance, "res/fonts/Anybody-Medium.ttf"));
+        std::shared_ptr<window::Font> light = APP->window->loadFont(
+            asset::plugin(pluginInstance, "res/fonts/Anybody-Light.ttf"));
+        if (font && light)
+        {
+            nvgFontFaceId(vg, font->handle);
+            nvgFillColor(vg, colours::kPink);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+
+            // Column headings.
+            nvgFontSize(vg, 6.8f);
+            nvgTextLetterSpacing(vg, 0.f);
+            col = 0;
+            int rows = 0;
+            for (int c = 0; c < 4; c++)
+            {
+                if (counts.c[c] == 0)
+                    continue;
+                const float x = mm2px(x0Mm + layout::kColPitch * (col + 0.5f));
+                nvgText(vg, x, mm2px(layout::kHeaderY), kColumns[c].label, nullptr);
+                rows = std::max(rows, counts.c[c]);
+                col++;
+            }
+
+            // Row numbers in the left gutter.
+            nvgFontSize(vg, 7.f);
+            for (int i = 0; i < rows; i++)
+            {
+                char n[2] = {char('1' + i), 0};
+                nvgText(vg, mm2px(x0Mm - 1.6f),
+                        mm2px(layout::kFirstRowY + layout::kRowPitch * i), n, nullptr);
+            }
+
+            // Module name, spaced out like MYRIAD.
+            nvgFontFaceId(vg, light->handle);
+            nvgFontSize(vg, 13.f);
+            nvgTextLetterSpacing(vg, 2.f);
+            nvgText(vg, box.size.x / 2, box.size.y - mm2px(4.9f), "uSEQ", nullptr);
+            nvgTextLetterSpacing(vg, 0.f);
         }
         Widget::draw(args);
     }
@@ -392,7 +467,7 @@ struct MessageDisplay : LedDisplay
                 return;
 
             std::vector<std::string> lines;
-            std::string status = "ws://127.0.0.1:17890";
+            std::string status = "port 17890";
             if (module)
                 module->snapshot(lines, status);
             else
@@ -406,7 +481,7 @@ struct MessageDisplay : LedDisplay
             nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
             nvgScissor(args.vg, 0, 0, box.size.x, box.size.y);
 
-            nvgFillColor(args.vg, nvgRGB(0x80, 0xc0, 0xff));
+            nvgFillColor(args.vg, colours::kWhite);
             nvgText(args.vg, pad, pad, status.substr(0, maxChars).c_str(), nullptr);
 
             std::vector<std::string> rows;
@@ -416,7 +491,7 @@ struct MessageDisplay : LedDisplay
             size_t fit = (size_t)std::max(0.f, (box.size.y - 2 * pad - lineH - 3) / lineH);
             size_t first = rows.size() > fit ? rows.size() - fit : 0;
 
-            nvgFillColor(args.vg, nvgRGB(0xd0, 0xff, 0xd0));
+            nvgFillColor(args.vg, colours::kPink);
             float y = pad + lineH + 3;
             for (size_t i = first; i < rows.size(); i++, y += lineH)
                 nvgText(args.vg, pad, y, rows[i].c_str(), nullptr);
@@ -459,17 +534,19 @@ struct USeqWidget : ModuleWidget
                 else
                     ports[c][i] = createOutputCentered<PJ301MPort>(Vec(), module, col.firstId + i);
                 addChild(ports[c][i]);
-                if (col.lightId >= 0)
-                {
-                    lights[c][i] = createLightCentered<TinyLight<YellowLight>>(
+                if (col.lightId == USeqModule::CV_LIGHT)
+                    lights[c][i] = createLightCentered<SmallLight<TPinkLight<>>>(
                         Vec(), module, col.lightId + i);
+                else if (col.lightId == USeqModule::GATE_LIGHT)
+                    lights[c][i] = createLightCentered<SmallLight<BlueLight>>(
+                        Vec(), module, col.lightId + i);
+                if (lights[c][i])
                     addChild(lights[c][i]);
-                }
             }
         }
         for (int i = 0; i < 4; i++)
         {
-            screws[i] = createWidget<ScrewSilver>(Vec());
+            screws[i] = createWidget<ScrewBlack>(Vec());
             addChild(screws[i]);
         }
         relayout(countsOf(module));
@@ -509,7 +586,7 @@ struct USeqWidget : ModuleWidget
                 {
                     lights[c][i]->setVisible(visible);
                     lights[c][i]->box.pos =
-                        mm2px(Vec(x + 4.6f, y - 3.6f)).minus(lights[c][i]->box.size.div(2));
+                        mm2px(Vec(x + 5.0f, y - 4.3f)).minus(lights[c][i]->box.size.div(2));
                 }
             }
             if (counts.c[c] > 0)

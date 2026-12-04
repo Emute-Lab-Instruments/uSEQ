@@ -20,6 +20,15 @@ editor exactly like the hardware.
   `ws://127.0.0.1:17890` (the next module takes 17891, and so on; the port
   is shown on the panel and in the menu).
 
+## Panel
+
+Drawn in code (it changes width) in the style of the Emute Lab Myriad
+faceplate (`graphics/myriad`, Faceplate V5b): black, Anybody type in pink,
+the Emute Lab logo, white rings marking outputs, pink LEDs on CV outputs and
+blue on gate outputs. `res/fonts/Anybody-*.ttf` are static Medium/Light
+instances of the variable Anybody font (SIL OFL 1.1, `Anybody-OFL.txt`);
+nanovg can only use a variable font's default (Thin) instance.
+
 ## Build
 
 Needs the Rack 2 SDK. `RACK_DIR` defaults to `~/src/rack-sdk/Rack-SDK`.
