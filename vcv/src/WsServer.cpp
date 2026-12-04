@@ -282,6 +282,14 @@ void WsServer::broadcast(const std::string& text)
             queueFrame(c, 0x1, text);
 }
 
+void WsServer::broadcastBinary(const std::string& bytes)
+{
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    for (auto& c : clients)
+        if (c.open && !c.closing)
+            queueFrame(c, 0x2, bytes);
+}
+
 // Must be called with mutex held.
 void WsServer::queueFrame(Client& c, int opcode, const std::string& payload)
 {
@@ -449,6 +457,9 @@ void WsServer::run()
     char buf[8192];
     while (running)
     {
+        if (onIdle)
+            onIdle();
+
         std::vector<pollfd> fds;
         {
             std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -467,8 +478,9 @@ void WsServer::run()
             }
         }
 
-        // Short timeout so stop() is noticed promptly.
-        int ready = SOCK_POLL(fds.data(), (unsigned long)fds.size(), 50);
+        // Short timeout: stop() is noticed promptly and onIdle runs often
+        // enough to stream values to the editor smoothly.
+        int ready = SOCK_POLL(fds.data(), (unsigned long)fds.size(), 5);
         if (ready <= 0)
             continue;
 

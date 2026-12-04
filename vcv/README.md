@@ -1,26 +1,46 @@
 # uSEQ for VCV Rack
 
-Work in progress. Step 1: the module opens a loopback WebSocket
-(`ws://127.0.0.1:17890`) for the uSEQ editor and prints everything it
-receives, on its panel and in Rack's `log.txt`. It answers the editor's JSON
-requests (`hello`, `ping`, `eval`, ...) with minimal success responses so the
-editor treats it as a connected module. No ModuLisp evaluation yet.
+The uSEQ signal engine running as a VCV Rack module, live-coded from the uSEQ
+editor exactly like the hardware.
+
+- **Jacks:** up to 8 gate inputs (`in1`-`in8`), 8 CV inputs (`ain1`-`ain8`),
+  8 CV outputs (`a1`-`a8`) and 8 gate outputs (`d1`-`d8`). How many of each
+  appear is set from the right-click menu, and the panel resizes to fit
+  (default: the hardware 1.0 layout, 2 gate in / 2 CV in / 3 CV out /
+  3 gate out). `in3`-`in8` and `ain3`-`ain8` exist only in this build.
+- **Frame rate:** the engine runs one frame every N samples at a fixed rate
+  (250 Hz-4 kHz, default 1 kHz), not "as fast as possible" like the hardware.
+  Time comes from Rack's sample count, so sequences follow Rack's engine.
+  Gates are held between frames; CV is held, or interpolated across the frame
+  (menu option, adds one frame of latency).
+- **Voltages:** CV outputs map 0..1 to 0-10 V (or -5..+5 V, menu option),
+  clamped like the hardware DAC. Gate outputs are 0/10 V. Gate inputs are high
+  at 1 V or more; CV inputs map 0-10 V to 0..1.
+- **Editor link:** each module serves the editor's JSON protocol on
+  `ws://127.0.0.1:17890` (the next module takes 17891, and so on; the port
+  is shown on the panel and in the menu).
 
 ## Build
 
 Needs the Rack 2 SDK. `RACK_DIR` defaults to `~/src/rack-sdk/Rack-SDK`.
 
-    make            # build plugin.so
-    make install    # install into the Rack user plugins folder
+    make              # build plugin.so (engine compiled from ../uSEQ/src)
+    make install      # install into the Rack user plugins folder
+    make host-test    # engine + protocol test, no Rack needed
 
-The WebSocket server (`src/WsServer.*`) is self-contained (POSIX sockets,
-Winsock on Windows); there are no external dependencies.
+The WebSocket server (`src/WsServer.*`) has no external dependencies.
+`src/UseqHost.*` wraps the engine and the firmware's serial protocol with
+no Rack dependency; `test/host_test.cpp` exercises it.
 
 ## Connect the editor
 
 Open useq-perform (v1.2.0 or later) with the `nativeBridge` URL parameter:
 
-    http://localhost:5000/?nativeBridge          # default port 17890
-    http://localhost:5000/?nativeBridge=17891    # another port
+    http://localhost:5000/?nativeBridge          # first module, port 17890
+    http://localhost:5000/?nativeBridge=17891    # second module
 
-The editor then treats the module as connected hardware.
+## Not yet
+
+- The editor is not told about the module's jack layout.
+- Code is not saved in the patch (`memory-save` reports this).
+- No external clock sync from a gate input.

@@ -23,6 +23,9 @@ public:
     using MessageHandler =
         std::function<void(int clientId, const std::string& payload, bool binary)>;
     using EventHandler = std::function<void(int clientId, const std::string& info)>;
+    // Called on the server thread every loop iteration (at least every
+    // 5 ms), outside any server lock: a place to flush queued output.
+    using IdleHandler = std::function<void()>;
 
     WsServer();
     ~WsServer();
@@ -30,6 +33,7 @@ public:
     void setOnMessage(MessageHandler h) { onMessage = std::move(h); }
     void setOnOpen(EventHandler h) { onOpen = std::move(h); }
     void setOnClose(EventHandler h) { onClose = std::move(h); }
+    void setOnIdle(IdleHandler h) { onIdle = std::move(h); }
 
     // Binds to 127.0.0.1:port and starts the thread. Returns false (and
     // fills lastError) if the port cannot be bound.
@@ -43,6 +47,8 @@ public:
     // Queue a text frame to one client / all open clients. Thread-safe.
     void send(int clientId, const std::string& text);
     void broadcast(const std::string& text);
+    // Binary frame (opcode 0x2) to all open clients. Thread-safe.
+    void broadcastBinary(const std::string& bytes);
 
 private:
     struct Client
@@ -67,6 +73,7 @@ private:
     MessageHandler onMessage;
     EventHandler onOpen;
     EventHandler onClose;
+    IdleHandler onIdle;
 
     std::thread thread;
     std::atomic<bool> running{false};

@@ -1,26 +1,61 @@
-// uSEQ VCV Rack module — step 1: a WebSocket endpoint for the uSEQ editor.
+// uSEQ for VCV Rack.
 //
-// The editor (useq-perform, opened with `?nativeBridge`) connects to
-// ws://127.0.0.1:17890 and talks the same JSON wire protocol it uses over
-// USB serial: newline-terminated JSON requests, each carrying a requestId.
-// This module prints every line it receives (panel + Rack log) and answers
-// each request with a minimal success response so the editor's handshake,
-// heartbeat and eval calls complete. No ModuLisp evaluation happens yet.
+// The uSEQ signal engine (UseqHost) runs at a fixed frame rate inside
+// process(): one engine frame every N samples, N = sampleRate / frameRate,
+// with time taken from the sample count, so sequences stay locked to
+// Rack's engine. The editor (useq-perform with ?nativeBridge=<port>)
+// talks to the engine over a loopback WebSocket using the same JSON
+// protocol as USB hardware.
+//
+// Jacks: up to 8 gate in (in1-in8), 8 CV in (ain1-ain8), 8 CV out (a1-a8)
+// and 8 gate out (d1-d8). How many of each are shown is chosen from the
+// context menu; the panel resizes to fit.
 
 #include "plugin.hpp"
+#include "UseqHost.hpp"
 #include "WsServer.hpp"
 
+#include <algorithm>
 #include <deque>
 #include <mutex>
 
-static const int kDefaultPort = 17890;
+static const int kBasePort   = 17890;
+static const int kPortTries  = 16;
 static const size_t kMaxLines = 64;
-static const char* kReportedFirmware = "1.2.0";
+
+static const int kFrameRates[] = {250, 500, 1000, 2000, 4000};
+static const int kNumFrameRates = 5;
+static const int kDefaultFrameRate = 2; // 1 kHz
 
 struct USeqModule : Module
 {
+    static constexpr int N = 8; // per jack type
+
+    enum ParamIds { NUM_PARAMS };
+    enum InputIds { GATE_IN, CV_IN = GATE_IN + N, NUM_INPUTS = CV_IN + N };
+    enum OutputIds { CV_OUT, GATE_OUT = CV_OUT + N, NUM_OUTPUTS = GATE_OUT + N };
+    enum LightIds { CV_LIGHT, GATE_LIGHT = CV_LIGHT + N, NUM_LIGHTS = GATE_LIGHT + N };
+
+    // ── Settings (context menu, saved in the patch) ──────────────────────
+    int gateIns = 2, cvIns = 2, cvOuts = 3, gateOuts = 3; // uSEQ hardware 1.0
+    int frameRateIndex = kDefaultFrameRate;
+    int cvRange = 0;        // 0: 0..10 V, 1: -5..+5 V
+    bool interpolate = false;
+
+    // ── Engine ───────────────────────────────────────────────────────────
+    UseqHost host;
+    double timeSec = 0.0;
+    int samplesPerFrame = 1;
+    int sampleInFrame = 0;  // position within the current frame
+    int pendingSamples = 0; // samples since the last engine frame ran
+    float cvPrev[N] = {}, cvCur[N] = {};
+    bool gateCur[N] = {};
+    dsp::ClockDivider lightDivider;
+
+    // ── Network ──────────────────────────────────────────────────────────
     WsServer server;
-    int port = kDefaultPort;
+    int port = 0;           // port actually bound, 0 if none
+    int preferredPort = kBasePort;
 
     std::mutex linesMutex;
     std::deque<std::string> lines;
@@ -28,114 +63,89 @@ struct USeqModule : Module
 
     USeqModule()
     {
-        config(0, 0, 0, 0);
+        config(NUM_PARAMS, NUM_INPUTS, NUM_OUTPUTS, NUM_LIGHTS);
+        for (int i = 0; i < N; i++)
+        {
+            configInput(GATE_IN + i, string::f("Gate in %d (in%d)", i + 1, i + 1));
+            configInput(CV_IN + i, string::f("CV in %d (ain%d)", i + 1, i + 1));
+            configOutput(CV_OUT + i, string::f("CV out %d (a%d)", i + 1, i + 1));
+            configOutput(GATE_OUT + i, string::f("Gate out %d (d%d)", i + 1, i + 1));
+        }
+        lightDivider.setDivision(64);
 
-        server.setOnOpen([this](int id, const std::string& origin) {
-            INFO("uSEQ: editor connected (client %d, origin '%s')", id,
+        server.setOnOpen([this](int, const std::string& origin) {
+            INFO("uSEQ: editor connected%s%s", origin.empty() ? "" : " from ",
                  origin.c_str());
-            addLine("-- connected" + (origin.empty() ? "" : " from " + origin));
+            addLine("-- editor connected");
         });
-        server.setOnClose([this](int id, const std::string&) {
-            INFO("uSEQ: editor disconnected (client %d)", id);
-            addLine("-- disconnected");
+        server.setOnClose([this](int, const std::string&) {
+            addLine("-- editor disconnected");
+            if (server.clientCount() == 0)
+                host.resetSession();
         });
-        server.setOnMessage([this](int id, const std::string& payload, bool) {
-            onMessage(id, payload);
+        server.setOnMessage([this](int, const std::string& payload, bool) {
+            logEvals(payload);
+            host.receive(reinterpret_cast<const uint8_t*>(payload.data()),
+                         payload.size());
+        });
+        server.setOnIdle([this] {
+            host.pumpEvents();
+            std::string out = host.takeOutbound();
+            if (!out.empty())
+                server.broadcastBinary(out);
         });
         startServer();
     }
 
     ~USeqModule() override { server.stop(); }
 
+    // ── Network ──────────────────────────────────────────────────────────
+
     void startServer()
     {
-        if (server.start(port))
+        server.stop();
+        port = 0;
+        // Several modules in one patch each take the next free port.
+        for (int p = preferredPort; p < preferredPort + kPortTries; p++)
         {
-            INFO("uSEQ: listening on ws://127.0.0.1:%d", port);
-            setStatus("ws://127.0.0.1:" + std::to_string(port));
+            if (server.start(p))
+            {
+                port = p;
+                INFO("uSEQ: listening on ws://127.0.0.1:%d", p);
+                setStatus(string::f("ws://127.0.0.1:%d", p));
+                return;
+            }
         }
-        else
-        {
-            WARN("uSEQ: could not listen: %s", server.getLastError().c_str());
-            setStatus(server.getLastError());
-        }
+        WARN("uSEQ: no free port in %d-%d", preferredPort, preferredPort + kPortTries - 1);
+        setStatus("no free port");
     }
 
-    // ── server thread ────────────────────────────────────────────────
-
-    void onMessage(int clientId, const std::string& payload)
+    // Show evaluated code on the panel (display only; the host does the work).
+    void logEvals(const std::string& payload)
     {
-        // A WS message may hold several newline-terminated requests, or a
-        // request may (in principle) span messages; the editor sends one
-        // request per message in practice, so split on '\n' and treat each
-        // non-empty piece as a line.
         size_t start = 0;
-        while (start <= payload.size())
+        while (start < payload.size())
         {
             size_t nl = payload.find('\n', start);
-            std::string line = payload.substr(
-                start, nl == std::string::npos ? std::string::npos : nl - start);
-            if (!line.empty() && line.back() == '\r')
-                line.pop_back();
-            if (!line.empty())
-                handleLine(clientId, line);
+            size_t end = nl == std::string::npos ? payload.size() : nl;
+            if (end > start && payload[start] == '{')
+            {
+                std::string line = payload.substr(start, end - start);
+                json_error_t err;
+                if (json_t* req = json_loads(line.c_str(), 0, &err))
+                {
+                    const char* type = json_string_value(json_object_get(req, "type"));
+                    const char* code = json_string_value(json_object_get(req, "code"));
+                    if (type && code && std::string(type) == "eval")
+                        addLine(std::string("> ") + code);
+                    json_decref(req);
+                }
+            }
             if (nl == std::string::npos)
                 break;
             start = nl + 1;
         }
     }
-
-    void handleLine(int clientId, const std::string& line)
-    {
-        INFO("uSEQ rx: %s", line.c_str());
-
-        json_error_t err;
-        json_t* req = line[0] == '{' ? json_loads(line.c_str(), 0, &err) : nullptr;
-        if (!req || !json_is_object(req))
-        {
-            // Plain text, e.g. the editor's legacy-firmware probe. Show it
-            // and stay silent so the editor falls through to JSON hello.
-            addLine(line);
-            if (req)
-                json_decref(req);
-            return;
-        }
-
-        const char* type = json_string_value(json_object_get(req, "type"));
-        const char* requestId = json_string_value(json_object_get(req, "requestId"));
-        std::string t = type ? type : "?";
-
-        if (t == "eval")
-        {
-            const char* code = json_string_value(json_object_get(req, "code"));
-            addLine(std::string("> ") + (code ? code : ""));
-        }
-        else if (t != "ping") // heartbeats every few seconds would flood the panel
-        {
-            addLine("[" + t + "]");
-        }
-
-        if (requestId)
-        {
-            json_t* resp = json_object();
-            json_object_set_new(resp, "type", json_string("response"));
-            json_object_set_new(resp, "requestId", json_string(requestId));
-            json_object_set_new(resp, "success", json_true());
-            if (t == "hello")
-            {
-                json_object_set_new(resp, "mode", json_string("json"));
-                json_object_set_new(resp, "fw", json_string(kReportedFirmware));
-                json_object_set_new(resp, "protocol", json_integer(1));
-            }
-            char* s = json_dumps(resp, JSON_COMPACT);
-            server.send(clientId, std::string(s) + "\n");
-            free(s);
-            json_decref(resp);
-        }
-        json_decref(req);
-    }
-
-    // ── shared state (server thread writes, UI thread reads) ─────────
 
     void addLine(const std::string& s)
     {
@@ -156,29 +166,218 @@ struct USeqModule : Module
         std::lock_guard<std::mutex> lock(linesMutex);
         outLines.assign(lines.begin(), lines.end());
         outStatus = status;
+        if (server.clientCount() > 0)
+            outStatus += "  (connected)";
     }
 
-    // ── persistence ──────────────────────────────────────────────────
+    // ── Audio ────────────────────────────────────────────────────────────
+
+    void onSampleRateChange(const SampleRateChangeEvent& e) override
+    {
+        samplesPerFrame = std::max(
+            1, (int)std::lround(e.sampleRate / kFrameRates[frameRateIndex]));
+    }
+
+    void process(const ProcessArgs& args) override
+    {
+        if (sampleInFrame == 0)
+            runFrame(args.sampleRate);
+        sampleInFrame++;
+        pendingSamples++;
+
+        // Outputs every sample: CV held or interpolated across the frame.
+        const float frac = interpolate ? (float)sampleInFrame / samplesPerFrame : 1.f;
+        for (int i = 0; i < cvOuts; i++)
+        {
+            float v = cvPrev[i] + (cvCur[i] - cvPrev[i]) * frac;
+            outputs[CV_OUT + i].setVoltage(cvRange == 0 ? v * 10.f : v * 10.f - 5.f);
+        }
+        for (int i = 0; i < gateOuts; i++)
+            outputs[GATE_OUT + i].setVoltage(gateCur[i] ? 10.f : 0.f);
+
+        if (sampleInFrame >= samplesPerFrame)
+            sampleInFrame = 0;
+
+        if (lightDivider.process())
+        {
+            const float dt = args.sampleTime * lightDivider.getDivision();
+            for (int i = 0; i < N; i++)
+            {
+                lights[CV_LIGHT + i].setBrightnessSmooth(i < cvOuts ? cvCur[i] : 0.f, dt);
+                lights[GATE_LIGHT + i].setBrightnessSmooth(
+                    i < gateOuts && gateCur[i] ? 1.f : 0.f, dt);
+            }
+        }
+    }
+
+    void runFrame(float sampleRate)
+    {
+        // Time advances by the samples since the last frame (0 on the first).
+        timeSec += (double)pendingSamples / sampleRate;
+        pendingSamples = 0;
+        samplesPerFrame =
+            std::max(1, (int)std::lround(sampleRate / kFrameRates[frameRateIndex]));
+
+        for (int i = 0; i < N; i++)
+        {
+            host.setGateIn(i, i < gateIns && inputs[GATE_IN + i].getVoltage() >= 1.f);
+            host.setCvIn(i, i < cvIns ? inputs[CV_IN + i].getVoltage() / 10.0 : 0.0);
+        }
+
+        if (!host.tick(timeSec))
+            return; // engine busy compiling: hold this frame's outputs
+
+        for (int i = 0; i < N; i++)
+        {
+            cvPrev[i] = cvCur[i];
+            // Clamp like the hardware DAC: 0..1 spans the output range.
+            cvCur[i] = clamp((float)host.cvOut(i), 0.f, 1.f);
+            gateCur[i] = host.gateOut(i);
+        }
+    }
+
+    // ── Persistence ──────────────────────────────────────────────────────
 
     json_t* dataToJson() override
     {
         json_t* root = json_object();
-        json_object_set_new(root, "port", json_integer(port));
+        json_object_set_new(root, "port", json_integer(preferredPort));
+        json_object_set_new(root, "gateIns", json_integer(gateIns));
+        json_object_set_new(root, "cvIns", json_integer(cvIns));
+        json_object_set_new(root, "cvOuts", json_integer(cvOuts));
+        json_object_set_new(root, "gateOuts", json_integer(gateOuts));
+        json_object_set_new(root, "frameRate", json_integer(kFrameRates[frameRateIndex]));
+        json_object_set_new(root, "cvRange", json_integer(cvRange));
+        json_object_set_new(root, "interpolate", json_boolean(interpolate));
         return root;
+    }
+
+    static int readInt(json_t* root, const char* key, int fallback, int lo, int hi)
+    {
+        json_t* v = json_object_get(root, key);
+        return v ? clamp((int)json_integer_value(v), lo, hi) : fallback;
     }
 
     void dataFromJson(json_t* root) override
     {
-        json_t* p = json_object_get(root, "port");
-        if (p && json_integer_value(p) > 0 && json_integer_value(p) != port)
+        gateIns  = readInt(root, "gateIns", gateIns, 0, N);
+        cvIns    = readInt(root, "cvIns", cvIns, 0, N);
+        cvOuts   = readInt(root, "cvOuts", cvOuts, 0, N);
+        gateOuts = readInt(root, "gateOuts", gateOuts, 0, N);
+        cvRange  = readInt(root, "cvRange", cvRange, 0, 1);
+        if (json_t* v = json_object_get(root, "interpolate"))
+            interpolate = json_boolean_value(v);
+        int rate = readInt(root, "frameRate", kFrameRates[frameRateIndex], 1, 100000);
+        for (int i = 0; i < kNumFrameRates; i++)
+            if (kFrameRates[i] == rate)
+                frameRateIndex = i;
+        int p = readInt(root, "port", preferredPort, 1024, 65535);
+        if (p != preferredPort)
         {
-            port = (int)json_integer_value(p);
+            preferredPort = p;
             startServer();
         }
     }
 };
 
-// Dark text area showing the status line and the most recent messages.
+// ── Widgets ────────────────────────────────────────────────────────────────
+
+// Inverse of Rack's mm2px().
+static float px2mm(float px) { return px * MM_PER_IN / SVG_DPI; }
+
+namespace layout
+{
+const float kMargin    = 3.0f;   // mm
+const float kColPitch  = 12.7f;  // mm between jack columns
+const float kMinWidth  = 40.64f; // mm, 8 HP
+const float kTopY      = 11.0f;  // display top
+const float kDisplayH  = 33.0f;
+const float kHeaderY   = 48.5f;  // column labels
+const float kFirstRowY = 55.0f;
+const float kRowPitch  = 8.6f;
+} // namespace layout
+
+// Column descriptors, left to right.
+struct JackColumn
+{
+    const char* label;
+    bool isInput;
+    int firstId;
+    int lightId; // -1 for none
+    int USeqModule::*count;
+};
+
+static const JackColumn kColumns[4] = {
+    {"GATE IN", true, USeqModule::GATE_IN, -1, &USeqModule::gateIns},
+    {"CV IN", true, USeqModule::CV_IN, -1, &USeqModule::cvIns},
+    {"CV OUT", false, USeqModule::CV_OUT, USeqModule::CV_LIGHT, &USeqModule::cvOuts},
+    {"GATE OUT", false, USeqModule::GATE_OUT, USeqModule::GATE_LIGHT, &USeqModule::gateOuts},
+};
+
+struct Counts
+{
+    int c[4] = {2, 2, 3, 3};
+    bool operator!=(const Counts& o) const
+    {
+        return !std::equal(c, c + 4, o.c);
+    }
+};
+
+static Counts countsOf(USeqModule* m)
+{
+    Counts k;
+    if (m)
+        for (int i = 0; i < 4; i++)
+            k.c[i] = m->*kColumns[i].count;
+    return k;
+}
+
+// Panel background drawn in code so it can change width.
+struct USeqPanel : Widget
+{
+    Counts counts;
+    float x0Mm = layout::kMargin; // left edge of the first jack column
+
+    void draw(const DrawArgs& args) override
+    {
+        NVGcontext* vg = args.vg;
+        nvgBeginPath(vg);
+        nvgRect(vg, 0, 0, box.size.x, box.size.y);
+        nvgFillColor(vg, nvgRGB(0x26, 0x28, 0x2c));
+        nvgFill(vg);
+
+        nvgBeginPath(vg);
+        nvgRect(vg, 0, 0, box.size.x, mm2px(9.f));
+        nvgRect(vg, 0, box.size.y - mm2px(6.5f), box.size.x, mm2px(6.5f));
+        nvgFillColor(vg, nvgRGB(0x3a, 0x3d, 0x44));
+        nvgFill(vg);
+
+        std::shared_ptr<window::Font> font =
+            APP->window->loadFont(asset::system("res/fonts/Nunito-Bold.ttf"));
+        if (!font)
+            return;
+        nvgFontFaceId(vg, font->handle);
+        nvgFillColor(vg, nvgRGB(0xe0, 0xe0, 0xe0));
+        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+
+        nvgFontSize(vg, 14.f);
+        nvgText(vg, box.size.x / 2, mm2px(4.5f), "uSEQ", nullptr);
+
+        nvgFontSize(vg, 8.f);
+        int col = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            if (counts.c[i] == 0)
+                continue;
+            float x = mm2px(x0Mm + layout::kColPitch * (col + 0.5f));
+            nvgText(vg, x, mm2px(layout::kHeaderY), kColumns[i].label, nullptr);
+            col++;
+        }
+        Widget::draw(args);
+    }
+};
+
+// Status line and recently evaluated code.
 struct MessageDisplay : LedDisplay
 {
     USeqModule* module = nullptr;
@@ -187,8 +386,8 @@ struct MessageDisplay : LedDisplay
     {
         if (layer == 1)
         {
-            std::shared_ptr<window::Font> font =
-                APP->window->loadFont(asset::system("res/fonts/ShareTechMono-Regular.ttf"));
+            std::shared_ptr<window::Font> font = APP->window->loadFont(
+                asset::system("res/fonts/ShareTechMono-Regular.ttf"));
             if (!font)
                 return;
 
@@ -197,35 +396,30 @@ struct MessageDisplay : LedDisplay
             if (module)
                 module->snapshot(lines, status);
             else
-                lines = {"> (d1 (sqr bar))", "> (a1 (sin beat))"};
+                lines = {"> (d1 (sqr beat))", "> (a1 (sin bar))"};
 
-            const float pad = 4.f;
-            const float lineH = 10.f;
-            const float charW = 5.6f; // ShareTechMono at 10px, approximately
+            const float pad = 3.f, lineH = 9.f, charW = 5.05f; // 9 px mono
             size_t maxChars = (size_t)std::max(1.f, (box.size.x - 2 * pad) / charW);
 
             nvgFontFaceId(args.vg, font->handle);
-            nvgFontSize(args.vg, 10.f);
+            nvgFontSize(args.vg, 9.f);
             nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
             nvgScissor(args.vg, 0, 0, box.size.x, box.size.y);
 
-            // Status line
             nvgFillColor(args.vg, nvgRGB(0x80, 0xc0, 0xff));
             nvgText(args.vg, pad, pad, status.substr(0, maxChars).c_str(), nullptr);
 
-            // Messages, wrapped to the box width, newest at the bottom.
             std::vector<std::string> rows;
             for (const auto& l : lines)
                 for (size_t i = 0; i < l.size(); i += maxChars)
                     rows.push_back(l.substr(i, maxChars));
-
-            size_t fit = (size_t)std::max(0.f, (box.size.y - 2 * pad - lineH - 4) / lineH);
+            size_t fit = (size_t)std::max(0.f, (box.size.y - 2 * pad - lineH - 3) / lineH);
             size_t first = rows.size() > fit ? rows.size() - fit : 0;
+
             nvgFillColor(args.vg, nvgRGB(0xd0, 0xff, 0xd0));
-            float y = pad + lineH + 4;
+            float y = pad + lineH + 3;
             for (size_t i = first; i < rows.size(); i++, y += lineH)
                 nvgText(args.vg, pad, y, rows[i].c_str(), nullptr);
-
             nvgResetScissor(args.vg);
         }
         LedDisplay::drawLayer(args, layer);
@@ -234,21 +428,153 @@ struct MessageDisplay : LedDisplay
 
 struct USeqWidget : ModuleWidget
 {
+    USeqPanel* panel;
+    MessageDisplay* display;
+    PortWidget* ports[4][USeqModule::N] = {};
+    LightWidget* lights[4][USeqModule::N] = {};
+    widget::Widget* screws[4] = {};
+    Counts laidOut;
+    bool first = true;
+
     USeqWidget(USeqModule* module)
     {
         setModule(module);
-        setPanel(createPanel(asset::plugin(pluginInstance, "res/uSEQ.svg")));
+        box.size = Vec(mm2px(layout::kMinWidth), RACK_GRID_HEIGHT);
 
-        addChild(createWidget<ScrewSilver>(Vec(RACK_GRID_WIDTH, 0)));
-        addChild(createWidget<ScrewSilver>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
-        addChild(createWidget<ScrewSilver>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
-        addChild(createWidget<ScrewSilver>(
-            Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+        panel = new USeqPanel;
+        panel->box.size = box.size;
+        setPanel(panel);
 
-        MessageDisplay* display = createWidget<MessageDisplay>(mm2px(Vec(3.0, 14.0)));
-        display->box.size = mm2px(Vec(75.28, 105.0));
+        display = createWidget<MessageDisplay>(mm2px(Vec(layout::kMargin, layout::kTopY)));
         display->module = module;
         addChild(display);
+
+        for (int c = 0; c < 4; c++)
+        {
+            const JackColumn& col = kColumns[c];
+            for (int i = 0; i < USeqModule::N; i++)
+            {
+                if (col.isInput)
+                    ports[c][i] = createInputCentered<PJ301MPort>(Vec(), module, col.firstId + i);
+                else
+                    ports[c][i] = createOutputCentered<PJ301MPort>(Vec(), module, col.firstId + i);
+                addChild(ports[c][i]);
+                if (col.lightId >= 0)
+                {
+                    lights[c][i] = createLightCentered<TinyLight<YellowLight>>(
+                        Vec(), module, col.lightId + i);
+                    addChild(lights[c][i]);
+                }
+            }
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            screws[i] = createWidget<ScrewSilver>(Vec());
+            addChild(screws[i]);
+        }
+        relayout(countsOf(module));
+    }
+
+    // Position the visible jacks and size the panel for `counts`.
+    void relayout(const Counts& counts)
+    {
+        int cols = 0;
+        for (int c = 0; c < 4; c++)
+            cols += counts.c[c] > 0;
+
+        float widthMm = std::max(layout::kMinWidth, 2 * layout::kMargin + cols * layout::kColPitch);
+        float hp = std::ceil(mm2px(widthMm) / RACK_GRID_WIDTH);
+        box.size.x = hp * RACK_GRID_WIDTH;
+        panel->box.size = box.size;
+        panel->counts = counts;
+
+        // Centre the columns in the panel.
+        float colsMm = cols * layout::kColPitch;
+        float x0 = (px2mm(box.size.x) - colsMm) / 2.f;
+
+        int col = 0;
+        for (int c = 0; c < 4; c++)
+        {
+            float x = x0 + layout::kColPitch * (col + 0.5f);
+            for (int i = 0; i < USeqModule::N; i++)
+            {
+                PortWidget* p = ports[c][i];
+                bool visible = i < counts.c[c];
+                if (!visible && p->isVisible() && module)
+                    APP->scene->rack->clearCablesOnPort(p); // jack removed
+                p->setVisible(visible);
+                float y = layout::kFirstRowY + layout::kRowPitch * i;
+                p->box.pos = mm2px(Vec(x, y)).minus(p->box.size.div(2));
+                if (lights[c][i])
+                {
+                    lights[c][i]->setVisible(visible);
+                    lights[c][i]->box.pos =
+                        mm2px(Vec(x + 4.6f, y - 3.6f)).minus(lights[c][i]->box.size.div(2));
+                }
+            }
+            if (counts.c[c] > 0)
+                col++;
+        }
+        panel->x0Mm = x0;
+
+        display->box.size = mm2px(Vec(px2mm(box.size.x) - 2 * layout::kMargin, layout::kDisplayH));
+
+        screws[0]->box.pos = Vec(RACK_GRID_WIDTH, 0);
+        screws[1]->box.pos = Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0);
+        screws[2]->box.pos = Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH);
+        screws[3]->box.pos =
+            Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH);
+
+        laidOut = counts;
+    }
+
+    void step() override
+    {
+        USeqModule* m = getModule<USeqModule>();
+        if (m)
+        {
+            Counts now = countsOf(m);
+            if (now != laidOut || first)
+            {
+                float oldWidth = box.size.x;
+                relayout(now);
+                // Push neighbours aside if we grew.
+                if (box.size.x != oldWidth && APP->scene && APP->scene->rack)
+                    APP->scene->rack->setModulePosForce(this, box.pos);
+                first = false;
+            }
+        }
+        ModuleWidget::step();
+    }
+
+    void appendContextMenu(Menu* menu) override
+    {
+        USeqModule* m = getModule<USeqModule>();
+        if (!m)
+            return;
+
+        menu->addChild(new MenuSeparator);
+        menu->addChild(createMenuLabel(
+            m->port ? string::f("Editor: open with ?nativeBridge=%d", m->port)
+                    : std::string("Editor: no free port")));
+
+        std::vector<std::string> counts;
+        for (int i = 0; i <= USeqModule::N; i++)
+            counts.push_back(std::to_string(i));
+        menu->addChild(createIndexPtrSubmenuItem("Gate inputs", counts, &m->gateIns));
+        menu->addChild(createIndexPtrSubmenuItem("CV inputs", counts, &m->cvIns));
+        menu->addChild(createIndexPtrSubmenuItem("CV outputs", counts, &m->cvOuts));
+        menu->addChild(createIndexPtrSubmenuItem("Gate outputs", counts, &m->gateOuts));
+
+        menu->addChild(new MenuSeparator);
+        std::vector<std::string> rates;
+        for (int i = 0; i < kNumFrameRates; i++)
+            rates.push_back(string::f("%d Hz", kFrameRates[i]));
+        menu->addChild(createIndexPtrSubmenuItem("Frame rate", rates, &m->frameRateIndex));
+        menu->addChild(createIndexPtrSubmenuItem("CV output range",
+                                                 {"0 V to 10 V", "-5 V to +5 V"}, &m->cvRange));
+        menu->addChild(createBoolPtrMenuItem("Interpolate CV between frames", "",
+                                             &m->interpolate));
     }
 };
 
