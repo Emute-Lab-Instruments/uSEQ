@@ -131,21 +131,8 @@ void SerialProtocol::send_stream_data(const double* output_values, size_t output
         StreamChannel& sc = stream_channels[ch];
         if (!sc.enabled) continue;
 
-        double val;
-        switch (sc.source) {
-            case StreamSource::Time:
-                val = m_current_time;
-                break;
-            case StreamSource::Output:
-                val = (sc.source_idx < output_count) ? output_values[sc.source_idx] : 0.0;
-                break;
-            case StreamSource::Input:
-                val = (input_values && sc.source_idx < input_count) ? input_values[sc.source_idx] : 0.0;
-                break;
-            default:
-                val = 0.0;
-                break;
-        }
+        const double val = stream_value(sc, output_values, output_count,
+                                        input_values, input_count);
 
         if (sc.on_change_only && val == sc.last_sent) continue;
 
@@ -164,11 +151,50 @@ void SerialProtocol::send_stream_data(const double* output_values, size_t output
         sc.last_sent = val;
     }
 #else
-    (void)output_values;
-    (void)output_count;
-    (void)input_values;
-    (void)input_count;
+    if (!m_json_mode || !host_write) return;
+
+    if (stream_rate_limit_us > 0 &&
+        host_time_us - host_last_stream_us < stream_rate_limit_us) {
+        return;
+    }
+    host_last_stream_us = host_time_us;
+
+    for (uint8_t ch = 0; ch < num_stream_channels; ++ch) {
+        StreamChannel& sc = stream_channels[ch];
+        if (!sc.enabled) continue;
+
+        const double val = stream_value(sc, output_values, output_count,
+                                        input_values, input_count);
+
+        if (sc.on_change_only && val == sc.last_sent) continue;
+
+        uint8_t frame[11];
+        frame[0] = SerialMsg::message_begin_marker;
+        frame[1] = static_cast<uint8_t>(SerialMsg::serial_message_types::STREAM);
+        frame[2] = static_cast<uint8_t>(ch + 1); // 1-indexed on wire
+        memcpy(frame + 3, &val, 8);
+        host_write(host_write_ctx, frame, sizeof(frame));
+
+        sc.last_sent = val;
+    }
 #endif
+}
+
+double SerialProtocol::stream_value(const StreamChannel& sc,
+                                    const double* output_values, size_t output_count,
+                                    const double* input_values, size_t input_count) const
+{
+    switch (sc.source) {
+        case StreamSource::Time:
+            return m_current_time;
+        case StreamSource::Output:
+            return (sc.source_idx < output_count) ? output_values[sc.source_idx] : 0.0;
+        case StreamSource::Input:
+            return (input_values && sc.source_idx < input_count)
+                       ? input_values[sc.source_idx] : 0.0;
+        default:
+            return 0.0;
+    }
 }
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -280,6 +306,12 @@ void SerialProtocol::write_json(const char* payload, size_t len)
     Serial.write(reinterpret_cast<const uint8_t*>(payload), len);
     Serial.write('\n');
 #else
+    if (host_write) {
+        host_write(host_write_ctx, reinterpret_cast<const uint8_t*>(payload), len);
+        static const uint8_t newline = '\n';
+        host_write(host_write_ctx, &newline, 1);
+        return;
+    }
     fwrite(payload, 1, len, stdout);
     putchar('\n');
     fflush(stdout);

@@ -571,6 +571,17 @@ uint16_t GraphBuilder::resolve_hardware_input(SymbolID sym_id) {
     if (name == "in2")  return 1;   // INP_I2
     if (name == "ain1") return 8;   // INP_AI1 (was incorrectly 2, which is INP_M1)
     if (name == "ain2") return 9;   // INP_AI2 (was incorrectly 3, which is INP_M2)
+#ifdef USEQ_EXTENDED_INPUTS
+    // Hosts with more jacks than the hardware (the VCV Rack module) expose
+    // in3-in8 at slots 16-21 and ain3-ain8 at slots 22-27, past the
+    // INP_* hardware layout. Hardware builds keep rejecting these names.
+    const char* s = name.c_str();
+    if (s[0] == 'i' && s[1] == 'n' && s[2] >= '3' && s[2] <= '8' && s[3] == '\0')
+        return static_cast<uint16_t>(16 + (s[2] - '3'));
+    if (s[0] == 'a' && s[1] == 'i' && s[2] == 'n' && s[3] >= '3' && s[3] <= '8' &&
+        s[4] == '\0')
+        return static_cast<uint16_t>(22 + (s[3] - '3'));
+#endif
     // knobs, etc. can be added later
     return NODE_NONE;
 }

@@ -9,7 +9,14 @@ namespace sig {
 
 // ── Failure Mode ────────────────────────────────────────────────────────────
 
+// Thread-local off-device: a host running several engines on different
+// threads (VCV Rack modules) sets its own mode before each tick. The
+// RP2040 build has one engine and keeps a plain static.
+#ifdef ARDUINO
 static FailureMode g_failure_mode = FailureMode::LkgFallback;
+#else
+static thread_local FailureMode g_failure_mode = FailureMode::LkgFallback;
+#endif
 
 void set_failure_mode(FailureMode mode) { g_failure_mode = mode; }
 FailureMode get_failure_mode() { return g_failure_mode; }

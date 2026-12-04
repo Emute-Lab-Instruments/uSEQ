@@ -21,6 +21,8 @@ inline constexpr const char* HARDWARE_TARGET = "hardware_v0_2";
 inline constexpr const char* HARDWARE_TARGET = "hardware_v1_0";
 #elif defined(USEQHARDWARE_EXPANDER_OUT_0_1)
 inline constexpr const char* HARDWARE_TARGET = "expander_aout08_v0_1";
+#elif defined(USEQ_VCV_RACK)
+inline constexpr const char* HARDWARE_TARGET = "vcv_rack";
 #else
 inline constexpr const char* HARDWARE_TARGET = "unknown";
 #endif

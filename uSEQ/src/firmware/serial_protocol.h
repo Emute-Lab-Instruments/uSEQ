@@ -55,6 +55,20 @@ struct SerialProtocol {
     // number of bytes actually accepted into the ring.
     size_t rx_inject(const uint8_t* bytes, size_t count);
 
+#ifndef ARDUINO
+    // ── Host transport seam (non-Arduino builds only) ──────────────────────
+    // A host that embeds the firmware (e.g. the VCV Rack plugin) sets
+    // host_write to receive outbound bytes instead of stdout; inbound bytes
+    // go through rx_inject(). With host_write set, send_stream_data() also
+    // emits binary STREAM frames, rate-limited against host_time_us, which
+    // the host advances every tick. Unset, desktop behaviour is unchanged.
+    using HostWriteFn = void (*)(void* ctx, const uint8_t* bytes, size_t len);
+    HostWriteFn host_write = nullptr;
+    void* host_write_ctx   = nullptr;
+    uint64_t host_time_us  = 0;
+    uint64_t host_last_stream_us = 0;
+#endif
+
     // ── Send (must-deliver) ────────────────────────────────────────────────
     void send_eval_response(const sig::EvalResult& result);
 
@@ -153,6 +167,9 @@ private:
     void write_json(const char* payload, size_t len);
     void write_json_str(const char* payload);
     bool can_write();
+    double stream_value(const StreamChannel& sc,
+                        const double* output_values, size_t output_count,
+                        const double* input_values, size_t input_count) const;
 
     void handle_hello(const char* payload, size_t len);
     void handle_ping(const char* payload, size_t len);
