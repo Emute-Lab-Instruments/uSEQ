@@ -1,0 +1,92 @@
+# Builds the uSEQ VCV Rack plugin (vcv/) for every Rack platform and keeps
+# the .vcvplugin files as workflow artifacts.
+#
+# Windows and Linux are cross-compiled in the VCV plugin toolchain image;
+# macOS builds natively on a macOS runner against the Rack SDK for each CPU.
+name: VCV Rack plugin
+
+on:
+  push:
+    paths:
+      - "vcv/**"
+      - "uSEQ/src/**"
+      - ".github/workflows/vcv-plugin.yml"
+  pull_request:
+    paths:
+      - "vcv/**"
+      - "uSEQ/src/**"
+      - ".github/workflows/vcv-plugin.yml"
+  workflow_dispatch:
+
+env:
+  RACK_SDK_VERSION: 2.6.4
+  TOOLCHAIN_DIR: /home/build/rack-plugin-toolchain
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/qno/rack-plugin-toolchain-win-linux
+      options: --user root
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [win-x64, lin-x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build plugin
+        run: |
+          cd "$TOOLCHAIN_DIR"
+          make plugin-build-${{ matrix.platform }} PLUGIN_DIR="$GITHUB_WORKSPACE/vcv"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uSEQ-${{ matrix.platform }}
+          path: ${{ env.TOOLCHAIN_DIR }}/plugin-build/*.vcvplugin
+          if-no-files-found: error
+
+  build-mac:
+    name: mac-${{ matrix.platform }}
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Rack SDK
+        run: |
+          cd "$HOME"
+          curl -fsSL -o Rack-SDK.zip \
+            "https://vcvrack.com/downloads/Rack-SDK-${RACK_SDK_VERSION}-mac-${{ matrix.platform }}.zip"
+          unzip -q Rack-SDK.zip
+      - name: Build plugin
+        run: |
+          export RACK_DIR="$HOME/Rack-SDK"
+          export CROSS_COMPILE=${{ matrix.platform == 'arm64' && 'arm64-apple-darwin' || 'x86_64-apple-darwin' }}
+          cd vcv
+          make dep
+          make -j3 dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: uSEQ-mac-${{ matrix.platform }}
+          path: vcv/dist/*.vcvplugin
+          if-no-files-found: error
+
+  host-test:
+    name: host test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get Rack SDK
+        run: |
+          cd "$HOME"
+          curl -fsSL -o Rack-SDK.zip \
+            "https://vcvrack.com/downloads/Rack-SDK-${RACK_SDK_VERSION}-lin-x64.zip"
+          unzip -q Rack-SDK.zip
+      - name: Engine and protocol test
+        run: make -C vcv -j3 host-test RACK_DIR="$HOME/Rack-SDK"
