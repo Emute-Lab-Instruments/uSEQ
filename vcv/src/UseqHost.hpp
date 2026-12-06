@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 class UseqHost
 {
@@ -45,6 +46,15 @@ public:
     std::string takeOutbound();
     // Drop protocol session state when the editor disconnects.
     void resetSession();
+
+    // ── Patch persistence (any non-audio thread) ────────────────────────
+    // The engine's program as ModuLisp forms, in an order that rebuilds it:
+    // (define name value) for numbers and data, (defn name [params] body)
+    // for functions, (a1 body) etc. for outputs.
+    std::vector<std::string> saveState();
+    // Clear the engine and evaluate saveState() forms into it. Returns how
+    // many forms failed (0 = everything restored).
+    int loadState(const std::vector<std::string>& forms);
 
     // ── Audio side ──────────────────────────────────────────────────────
     // gateIn: true/false levels; cvIn: normalised 0..1 values.

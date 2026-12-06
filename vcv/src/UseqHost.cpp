@@ -1,9 +1,12 @@
 #include "UseqHost.hpp"
 
+#include "modulisp/lisp/symbol_intern.h"
 #include "firmware/hardware_io.h"
 #include "firmware/serial_protocol.h"
 #include "signal_engine/signal_engine.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -26,6 +29,28 @@ constexpr size_t kMaxEdges    = 64;
 // hw input slot for each jack (see UseqHost.hpp)
 int gateSlot(int i) { return i < 2 ? i : 16 + (i - 2); }
 int cvSlot(int i) { return i < 2 ? 8 + i : 22 + (i - 2); }
+
+// Shortest decimal text that reads back as exactly `v`.
+std::string formatNumber(double v)
+{
+    char buf[32];
+    for (int precision = 15; precision <= 17; precision++)
+    {
+        std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
+        if (std::strtod(buf, nullptr) == v)
+            break;
+    }
+    return buf;
+}
+
+// a1-a8 = 0-7, d1-d8 = 8-15, s1-s8 = 16-23 (as firmware/flash_storage.cpp)
+std::string outputName(size_t index)
+{
+    static const char kinds[] = {'a', 'd', 's'};
+    if (index >= 24)
+        return std::string();
+    return std::string(1, kinds[index / 8]) + char('1' + index % 8);
+}
 
 const char* const kGateIds[UseqHost::kMaxGateIn] = {"in1", "in2", "in3", "in4",
                                                     "in5", "in6", "in7", "in8"};
@@ -115,10 +140,10 @@ void UseqHost::receive(const uint8_t* bytes, size_t len)
             sig::EvalResult result;
             if (n == 13 && std::memcmp(h.codeBuffer, "(memory-save)", 13) == 0)
             {
-                // The patch file holds the module's state in VCV Rack.
-                static const char msg[] = "memory-save is not needed in VCV Rack: "
-                                          "save the patch instead";
-                result.kind        = sig::EvalResult::Error;
+                // The module's state is written into the patch whenever Rack
+                // saves it (including autosave), so there is nothing to do.
+                static const char msg[] = "memory saved with the VCV Rack patch";
+                result.kind        = sig::EvalResult::Ok;
                 result.text        = msg;
                 result.text_length = sizeof(msg) - 1;
             }
@@ -162,6 +187,98 @@ void UseqHost::resetSession()
     impl->serial.init(); // back to pre-hello state, default stream channels
     impl->outbound.clear();
     impl->edgeCount = 0;
+}
+
+// ── Patch persistence ────────────────────────────────────────────────────
+
+std::vector<std::string> UseqHost::saveState()
+{
+    // Reads the process-wide symbol table.
+    std::lock_guard<std::mutex> compileLock(compileMutex());
+    std::lock_guard<std::mutex> lock(mutex);
+    const sig::SignalEngine& engine = impl->engine;
+    auto& symbols = SymbolIntern::getInstance();
+
+    std::vector<std::string> values, functions, outs;
+    for (size_t i = 1; i < sig::MAX_CELLS; i++)
+    {
+        const sig::Cell& cell = engine.cells.cells[i];
+        if (cell.kind == sig::CellKind::Empty || cell.revision == 0)
+            continue;
+        const std::string name = symbols.getString((sig::SymbolID)i).c_str();
+        if (name.empty())
+            continue;
+
+        if (cell.kind == sig::CellKind::Number)
+        {
+            values.push_back("(define " + name + " " + formatNumber(cell.value) + ")");
+        }
+        else if (cell.kind == sig::CellKind::Data)
+        {
+            uint16_t length = 0;
+            const double* data = engine.cells.get_data_table(cell.data_table_id, length);
+            std::string v = "(define " + name + " [";
+            for (uint16_t d = 0; data && d < length; d++)
+                v += (d ? " " : "") + formatNumber(data[d]);
+            values.push_back(v + "])");
+        }
+        else if (cell.kind == sig::CellKind::Callable)
+        {
+            const sig::CallableInfo& fn = engine.cells.callables[i];
+            const char* body = fn.source_length ? engine.arena.read(fn.source_offset) : nullptr;
+            if (!body)
+                continue;
+            std::string f = "(defn " + name + " [";
+            for (uint8_t p = 0; p < fn.param_count; p++)
+                f += std::string(p ? " " : "") + symbols.getString(fn.params[p]).c_str();
+            functions.push_back(f + "] " + std::string(body, fn.source_length) + ")");
+        }
+    }
+    for (size_t i = 0; i < sig::MAX_OUTPUTS; i++)
+    {
+        const auto& os = engine.output_sources[i];
+        const std::string name = outputName(i);
+        const char* body = os.has_source ? engine.arena.read(os.arena_offset) : nullptr;
+        if (body && !name.empty())
+            outs.push_back("(" + name + " " + std::string(body, os.arena_length) + ")");
+    }
+
+    values.insert(values.end(), functions.begin(), functions.end());
+    values.insert(values.end(), outs.begin(), outs.end());
+    return values;
+}
+
+int UseqHost::loadState(const std::vector<std::string>& forms)
+{
+    std::lock_guard<std::mutex> compileLock(compileMutex());
+    std::lock_guard<std::mutex> lock(mutex);
+    sig::SignalEngine& engine = impl->engine;
+
+    // Start from an empty session, as the hardware does at boot, so code
+    // from before the load does not linger.
+    engine.reset_session_storage();
+    std::memset(impl->outputs, 0, sizeof(impl->outputs));
+    impl->cellSnapshotRevision = ~0u; // re-snapshot cells on the next tick
+
+    // A function may refer to one saved after it, so retry failures while
+    // each pass still makes progress.
+    std::vector<const std::string*> pending;
+    for (const std::string& f : forms)
+        pending.push_back(&f);
+    size_t before = 0;
+    while (!pending.empty() && pending.size() != before)
+    {
+        before = pending.size();
+        std::vector<const std::string*> failed;
+        for (const std::string* f : pending)
+        {
+            sig::EvalResult r = sig::eval_cold(f->data(), (uint32_t)f->size(), engine);
+            if (r.kind == sig::EvalResult::Error)
+                failed.push_back(f);
+        }
+        pending.swap(failed);
+    }
+    return (int)pending.size();
 }
 
 // ── Audio side ───────────────────────────────────────────────────────────

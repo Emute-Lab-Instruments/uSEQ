@@ -170,6 +170,61 @@ int main()
         host.takeOutbound();
     }
 
+    // ── Patch persistence: save, load into a fresh host ────────────────
+    {
+        UseqHost a;
+        eval(a, "(set-bpm 90)", "p1");
+        eval(a, "(define depth 0.4)", "p2");
+        eval(a, "(defn half [x] (* 0.5 x))", "p3");
+        eval(a, "(a1 (half depth))", "p4");
+        eval(a, "(a3 ain1)", "p5");
+        eval(a, "(d2 1)", "p6");
+        out = eval(a, "(memory-save)", "p7");
+        CHECK(out.find("\"success\":true") != std::string::npos, "memory-save: %s",
+              out.c_str());
+        const std::vector<std::string> forms = a.saveState();
+        std::string all;
+        for (const auto& f : forms)
+            all += f + "\n";
+        CHECK(all.find("(defn half [x] (* 0.5 x))") != std::string::npos, "%s", all.c_str());
+        CHECK(all.find("(define depth 0.4)") != std::string::npos, "%s", all.c_str());
+        CHECK(all.find("(a1 (half depth))") != std::string::npos, "%s", all.c_str());
+
+        UseqHost b;
+        eval(b, "(a2 0.9)", "q1"); // must not survive the load
+        CHECK(b.loadState(forms) == 0, "loadState failed:\n%s", all.c_str());
+        b.setCvIn(0, 0.7);
+        b.tick(0.001);
+        b.tick(0.002);
+        CHECK(near(b.cvOut(0), 0.2), "a1 after load = %f", b.cvOut(0));
+        CHECK(near(b.cvOut(1), 0.0), "a2 after load = %f", b.cvOut(1));
+        CHECK(near(b.cvOut(2), 0.7), "a3 after load = %f", b.cvOut(2));
+        CHECK(b.gateOut(1), "d2 after load");
+        b.takeOutbound();
+        out = eval(b, "bpm", "q2");
+        CHECK(out.find("90") != std::string::npos, "bpm after load: %s", out.c_str());
+
+        // Code still edits normally after a load.
+        out = eval(b, "(define depth 0.8)", "q3");
+        b.tick(0.003);
+        CHECK(near(b.cvOut(0), 0.4), "a1 after redefine = %f", b.cvOut(0));
+
+        // A function saved before one it calls still restores.
+        UseqHost c;
+        CHECK(c.loadState({"(defn outer [x] (inner x))", "(defn inner [x] (* 2 x))",
+                           "(a1 (outer 0.25))"}) == 0, "out-of-order defn");
+        c.tick(0.001);
+        CHECK(near(c.cvOut(0), 0.5), "a1 via out-of-order defn = %f", c.cvOut(0));
+
+        // A broken form is reported and the rest still loads.
+        CHECK(b.loadState({"(a1 (nonsense", "(a2 0.3)"}) == 1, "bad form not counted");
+        b.tick(0.004);
+        CHECK(near(b.cvOut(0), 0.0), "a1 after bad load = %f", b.cvOut(0));
+        CHECK(near(b.cvOut(1), 0.3), "a2 after bad load = %f", b.cvOut(1));
+        c.takeOutbound();
+        b.takeOutbound();
+    }
+
     if (failures == 0)
         std::printf("host_test: all checks passed\n");
     else

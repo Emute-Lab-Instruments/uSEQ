@@ -2,7 +2,7 @@
   "slug": "uSEQ",
   "name": "uSEQ",
   "version": "2.0.0",
-  "license": "proprietary",
+  "license": "MPL-2.0",
   "brand": "Emute Lab Instruments",
   "author": "Emute Lab Instruments",
   "authorEmail": "",
@@ -15,7 +15,7 @@
   "modules": [
     {
       "slug": "uSEQ",
-      "name": "uSEQ",
+      "name": "uSEQ-VCV",
       "description": "Livecodeable ModuLisp sequencer, driven from the uSEQ editor",
       "tags": ["Sequencer", "Utility"]
     }

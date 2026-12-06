@@ -7,9 +7,11 @@
 // talks to the engine over a loopback WebSocket using the same JSON
 // protocol as USB hardware.
 //
-// Jacks: up to 8 gate in (in1-in8), 8 CV in (ain1-ain8), 8 CV out (a1-a8)
-// and 8 gate out (d1-d8). How many of each are shown is chosen from the
-// context menu; the panel resizes to fit.
+// Jacks: 8 gate in (in1-in8), 8 CV in (ain1-ain8), 8 CV out (a1-a8) and
+// 8 gate out (d1-d8).
+//
+// The engine's program (cells, functions, outputs) is saved in the patch as
+// ModuLisp forms and re-evaluated when the patch loads.
 
 #include "plugin.hpp"
 #include "UseqHost.hpp"
@@ -37,7 +39,6 @@ struct USeqModule : Module
     enum LightIds { CV_LIGHT, GATE_LIGHT = CV_LIGHT + N, NUM_LIGHTS = GATE_LIGHT + N };
 
     // ── Settings (context menu, saved in the patch) ──────────────────────
-    int gateIns = 2, cvIns = 2, cvOuts = 3, gateOuts = 3; // uSEQ hardware 1.0
     int frameRateIndex = kDefaultFrameRate;
     int cvRange = 0;        // 0: 0..10 V, 1: -5..+5 V
     bool interpolate = false;
@@ -187,12 +188,12 @@ struct USeqModule : Module
 
         // Outputs every sample: CV held or interpolated across the frame.
         const float frac = interpolate ? (float)sampleInFrame / samplesPerFrame : 1.f;
-        for (int i = 0; i < cvOuts; i++)
+        for (int i = 0; i < N; i++)
         {
             float v = cvPrev[i] + (cvCur[i] - cvPrev[i]) * frac;
             outputs[CV_OUT + i].setVoltage(cvRange == 0 ? v * 10.f : v * 10.f - 5.f);
         }
-        for (int i = 0; i < gateOuts; i++)
+        for (int i = 0; i < N; i++)
             outputs[GATE_OUT + i].setVoltage(gateCur[i] ? 10.f : 0.f);
 
         if (sampleInFrame >= samplesPerFrame)
@@ -203,9 +204,8 @@ struct USeqModule : Module
             const float dt = args.sampleTime * lightDivider.getDivision();
             for (int i = 0; i < N; i++)
             {
-                lights[CV_LIGHT + i].setBrightnessSmooth(i < cvOuts ? cvCur[i] : 0.f, dt);
-                lights[GATE_LIGHT + i].setBrightnessSmooth(
-                    i < gateOuts && gateCur[i] ? 1.f : 0.f, dt);
+                lights[CV_LIGHT + i].setBrightnessSmooth(cvCur[i], dt);
+                lights[GATE_LIGHT + i].setBrightnessSmooth(gateCur[i] ? 1.f : 0.f, dt);
             }
         }
     }
@@ -220,8 +220,8 @@ struct USeqModule : Module
 
         for (int i = 0; i < N; i++)
         {
-            host.setGateIn(i, i < gateIns && inputs[GATE_IN + i].getVoltage() >= 1.f);
-            host.setCvIn(i, i < cvIns ? inputs[CV_IN + i].getVoltage() / 10.0 : 0.0);
+            host.setGateIn(i, inputs[GATE_IN + i].getVoltage() >= 1.f);
+            host.setCvIn(i, inputs[CV_IN + i].getVoltage() / 10.0);
         }
 
         if (!host.tick(timeSec))
@@ -242,13 +242,15 @@ struct USeqModule : Module
     {
         json_t* root = json_object();
         json_object_set_new(root, "port", json_integer(preferredPort));
-        json_object_set_new(root, "gateIns", json_integer(gateIns));
-        json_object_set_new(root, "cvIns", json_integer(cvIns));
-        json_object_set_new(root, "cvOuts", json_integer(cvOuts));
-        json_object_set_new(root, "gateOuts", json_integer(gateOuts));
         json_object_set_new(root, "frameRate", json_integer(kFrameRates[frameRateIndex]));
         json_object_set_new(root, "cvRange", json_integer(cvRange));
         json_object_set_new(root, "interpolate", json_boolean(interpolate));
+
+        // The live program, one form per entry, so it reads in the .vcv file.
+        json_t* code = json_array();
+        for (const std::string& form : host.saveState())
+            json_array_append_new(code, json_string(form.c_str()));
+        json_object_set_new(root, "code", code);
         return root;
     }
 
@@ -260,10 +262,6 @@ struct USeqModule : Module
 
     void dataFromJson(json_t* root) override
     {
-        gateIns  = readInt(root, "gateIns", gateIns, 0, N);
-        cvIns    = readInt(root, "cvIns", cvIns, 0, N);
-        cvOuts   = readInt(root, "cvOuts", cvOuts, 0, N);
-        gateOuts = readInt(root, "gateOuts", gateOuts, 0, N);
         cvRange  = readInt(root, "cvRange", cvRange, 0, 1);
         if (json_t* v = json_object_get(root, "interpolate"))
             interpolate = json_boolean_value(v);
@@ -271,6 +269,24 @@ struct USeqModule : Module
         for (int i = 0; i < kNumFrameRates; i++)
             if (kFrameRates[i] == rate)
                 frameRateIndex = i;
+        if (json_t* code = json_object_get(root, "code"))
+        {
+            std::vector<std::string> forms;
+            size_t i;
+            json_t* form;
+            json_array_foreach(code, i, form)
+            {
+                if (const char* text = json_string_value(form))
+                    forms.push_back(text);
+            }
+            const int failed = host.loadState(forms);
+            if (failed > 0)
+                WARN("uSEQ: %d of %d saved forms failed to load", failed, (int)forms.size());
+            addLine(failed ? string::f("-- restored code, %d form(s) failed", failed)
+                           : string::f("-- restored %d form(s) from the patch",
+                                       (int)forms.size()));
+        }
+
         int p = readInt(root, "port", preferredPort, 1024, 65535);
         if (p != preferredPort)
         {
@@ -289,7 +305,7 @@ namespace layout
 {
 const float kMargin    = 3.0f;   // mm
 const float kColPitch  = 12.7f;  // mm between jack columns
-const float kMinWidth  = 40.64f; // mm, 8 HP
+const int kHp          = 12;     // 4 columns of 12.7 mm plus margins
 const float kTopY      = 10.0f;  // display top
 const float kDisplayH  = 24.0f;
 const float kHeaderY   = 38.5f;  // column labels
@@ -305,39 +321,31 @@ struct JackColumn
     bool isInput;
     int firstId;
     int lightId; // -1 for none
-    int USeqModule::*count;
 };
 
 static const JackColumn kColumns[4] = {
-    {"GATE IN", true, USeqModule::GATE_IN, -1, &USeqModule::gateIns},
-    {"CV IN", true, USeqModule::CV_IN, -1, &USeqModule::cvIns},
-    {"CV OUT", false, USeqModule::CV_OUT, USeqModule::CV_LIGHT, &USeqModule::cvOuts},
-    {"GATE OUT", false, USeqModule::GATE_OUT, USeqModule::GATE_LIGHT, &USeqModule::gateOuts},
+    {"GATE IN", true, USeqModule::GATE_IN, -1},
+    {"CV IN", true, USeqModule::CV_IN, -1},
+    {"CV OUT", false, USeqModule::CV_OUT, USeqModule::CV_LIGHT},
+    {"GATE OUT", false, USeqModule::GATE_OUT, USeqModule::GATE_LIGHT},
 };
 
-struct Counts
+// Panel width and the jack grid, centred in it.
+static float panelWidthPx() { return layout::kHp * RACK_GRID_WIDTH; }
+static float columnXMm(int c)
 {
-    int c[4] = {2, 2, 3, 3};
-    bool operator!=(const Counts& o) const
-    {
-        return !std::equal(c, c + 4, o.c);
-    }
-};
-
-static Counts countsOf(USeqModule* m)
-{
-    Counts k;
-    if (m)
-        for (int i = 0; i < 4; i++)
-            k.c[i] = m->*kColumns[i].count;
-    return k;
+    const float x0 = (px2mm(panelWidthPx()) - 4 * layout::kColPitch) / 2.f;
+    return x0 + layout::kColPitch * (c + 0.5f);
 }
+static float rowYMm(int i) { return layout::kFirstRowY + layout::kRowPitch * i; }
 
 // Emute Lab panel colours (graphics/myriad, Faceplate V5b).
 namespace colours
 {
 static const NVGcolor kPanel = nvgRGB(0x00, 0x00, 0x00);
 static const NVGcolor kPink  = nvgRGB(0xf4, 0xa7, 0xb0); // labels, logo mark
+static const NVGcolor kBlue  = nvgRGB(0x29, 0xb2, 0xef); // display text (Rack's blue LED)
+static const NVGcolor kDimBlue = nvgRGB(0x1d, 0x7d, 0xa8); // display status line
 static const NVGcolor kWhite = nvgRGB(0xff, 0xff, 0xff); // output rings
 } // namespace colours
 
@@ -353,8 +361,6 @@ struct TPinkLight : TBase
 // module name spaced out at the bottom, white rings marking outputs.
 struct USeqPanel : Widget
 {
-    Counts counts;
-    float x0Mm = layout::kMargin; // left edge of the first jack column
     std::shared_ptr<window::Svg> logo;
 
     USeqPanel()
@@ -383,26 +389,19 @@ struct USeqPanel : Widget
             nvgRestore(vg);
         }
 
-        // Rings around visible output jacks.
-        int col = 0;
+        // Rings around the output jacks.
         for (int c = 0; c < 4; c++)
         {
-            if (counts.c[c] == 0)
+            if (kColumns[c].isInput)
                 continue;
-            if (!kColumns[c].isInput)
+            for (int i = 0; i < USeqModule::N; i++)
             {
-                const float x = mm2px(x0Mm + layout::kColPitch * (col + 0.5f));
-                for (int i = 0; i < counts.c[c]; i++)
-                {
-                    nvgBeginPath(vg);
-                    nvgCircle(vg, x, mm2px(layout::kFirstRowY + layout::kRowPitch * i),
-                              mm2px(layout::kRingR));
-                    nvgStrokeColor(vg, colours::kWhite);
-                    nvgStrokeWidth(vg, mm2px(0.35f));
-                    nvgStroke(vg);
-                }
+                nvgBeginPath(vg);
+                nvgCircle(vg, mm2px(columnXMm(c)), mm2px(rowYMm(i)), mm2px(layout::kRingR));
+                nvgStrokeColor(vg, colours::kWhite);
+                nvgStrokeWidth(vg, mm2px(0.35f));
+                nvgStroke(vg);
             }
-            col++;
         }
 
         // Static instances of the variable Anybody font: nanovg can only
@@ -420,32 +419,24 @@ struct USeqPanel : Widget
             // Column headings.
             nvgFontSize(vg, 6.8f);
             nvgTextLetterSpacing(vg, 0.f);
-            col = 0;
-            int rows = 0;
             for (int c = 0; c < 4; c++)
-            {
-                if (counts.c[c] == 0)
-                    continue;
-                const float x = mm2px(x0Mm + layout::kColPitch * (col + 0.5f));
-                nvgText(vg, x, mm2px(layout::kHeaderY), kColumns[c].label, nullptr);
-                rows = std::max(rows, counts.c[c]);
-                col++;
-            }
+                nvgText(vg, mm2px(columnXMm(c)), mm2px(layout::kHeaderY), kColumns[c].label,
+                        nullptr);
 
             // Row numbers in the left gutter.
             nvgFontSize(vg, 7.f);
-            for (int i = 0; i < rows; i++)
+            for (int i = 0; i < USeqModule::N; i++)
             {
                 char n[2] = {char('1' + i), 0};
-                nvgText(vg, mm2px(x0Mm - 1.6f),
-                        mm2px(layout::kFirstRowY + layout::kRowPitch * i), n, nullptr);
+                nvgText(vg, mm2px(columnXMm(0) - layout::kColPitch / 2 - 1.6f),
+                        mm2px(rowYMm(i)), n, nullptr);
             }
 
             // Module name, spaced out like MYRIAD.
             nvgFontFaceId(vg, light->handle);
             nvgFontSize(vg, 13.f);
             nvgTextLetterSpacing(vg, 2.f);
-            nvgText(vg, box.size.x / 2, box.size.y - mm2px(4.9f), "uSEQ", nullptr);
+            nvgText(vg, box.size.x / 2, box.size.y - mm2px(4.9f), "uSEQ-VCV", nullptr);
             nvgTextLetterSpacing(vg, 0.f);
         }
         Widget::draw(args);
@@ -481,7 +472,7 @@ struct MessageDisplay : LedDisplay
             nvgTextAlign(args.vg, NVG_ALIGN_LEFT | NVG_ALIGN_TOP);
             nvgScissor(args.vg, 0, 0, box.size.x, box.size.y);
 
-            nvgFillColor(args.vg, colours::kWhite);
+            nvgFillColor(args.vg, colours::kDimBlue);
             nvgText(args.vg, pad, pad, status.substr(0, maxChars).c_str(), nullptr);
 
             std::vector<std::string> rows;
@@ -491,7 +482,7 @@ struct MessageDisplay : LedDisplay
             size_t fit = (size_t)std::max(0.f, (box.size.y - 2 * pad - lineH - 3) / lineH);
             size_t first = rows.size() > fit ? rows.size() - fit : 0;
 
-            nvgFillColor(args.vg, colours::kPink);
+            nvgFillColor(args.vg, colours::kBlue);
             float y = pad + lineH + 3;
             for (size_t i = first; i < rows.size(); i++, y += lineH)
                 nvgText(args.vg, pad, y, rows[i].c_str(), nullptr);
@@ -503,24 +494,19 @@ struct MessageDisplay : LedDisplay
 
 struct USeqWidget : ModuleWidget
 {
-    USeqPanel* panel;
-    MessageDisplay* display;
-    PortWidget* ports[4][USeqModule::N] = {};
-    LightWidget* lights[4][USeqModule::N] = {};
-    widget::Widget* screws[4] = {};
-    Counts laidOut;
-    bool first = true;
-
     USeqWidget(USeqModule* module)
     {
         setModule(module);
-        box.size = Vec(mm2px(layout::kMinWidth), RACK_GRID_HEIGHT);
+        box.size = Vec(panelWidthPx(), RACK_GRID_HEIGHT);
 
-        panel = new USeqPanel;
+        USeqPanel* panel = new USeqPanel;
         panel->box.size = box.size;
         setPanel(panel);
 
-        display = createWidget<MessageDisplay>(mm2px(Vec(layout::kMargin, layout::kTopY)));
+        MessageDisplay* display =
+            createWidget<MessageDisplay>(mm2px(Vec(layout::kMargin, layout::kTopY)));
+        display->box.size =
+            mm2px(Vec(px2mm(box.size.x) - 2 * layout::kMargin, layout::kDisplayH));
         display->module = module;
         addChild(display);
 
@@ -529,99 +515,28 @@ struct USeqWidget : ModuleWidget
             const JackColumn& col = kColumns[c];
             for (int i = 0; i < USeqModule::N; i++)
             {
+                const float x = columnXMm(c), y = rowYMm(i);
+                const Vec pos = mm2px(Vec(x, y));
                 if (col.isInput)
-                    ports[c][i] = createInputCentered<PJ301MPort>(Vec(), module, col.firstId + i);
+                    addInput(createInputCentered<PJ301MPort>(pos, module, col.firstId + i));
                 else
-                    ports[c][i] = createOutputCentered<PJ301MPort>(Vec(), module, col.firstId + i);
-                addChild(ports[c][i]);
+                    addOutput(createOutputCentered<PJ301MPort>(pos, module, col.firstId + i));
+
+                const Vec lightPos = mm2px(Vec(x + 5.0f, y - 4.3f));
                 if (col.lightId == USeqModule::CV_LIGHT)
-                    lights[c][i] = createLightCentered<SmallLight<TPinkLight<>>>(
-                        Vec(), module, col.lightId + i);
+                    addChild(createLightCentered<SmallLight<TPinkLight<>>>(
+                        lightPos, module, col.lightId + i));
                 else if (col.lightId == USeqModule::GATE_LIGHT)
-                    lights[c][i] = createLightCentered<SmallLight<BlueLight>>(
-                        Vec(), module, col.lightId + i);
-                if (lights[c][i])
-                    addChild(lights[c][i]);
+                    addChild(createLightCentered<SmallLight<BlueLight>>(
+                        lightPos, module, col.lightId + i));
             }
         }
-        for (int i = 0; i < 4; i++)
-        {
-            screws[i] = createWidget<ScrewBlack>(Vec());
-            addChild(screws[i]);
-        }
-        relayout(countsOf(module));
-    }
 
-    // Position the visible jacks and size the panel for `counts`.
-    void relayout(const Counts& counts)
-    {
-        int cols = 0;
-        for (int c = 0; c < 4; c++)
-            cols += counts.c[c] > 0;
-
-        float widthMm = std::max(layout::kMinWidth, 2 * layout::kMargin + cols * layout::kColPitch);
-        float hp = std::ceil(mm2px(widthMm) / RACK_GRID_WIDTH);
-        box.size.x = hp * RACK_GRID_WIDTH;
-        panel->box.size = box.size;
-        panel->counts = counts;
-
-        // Centre the columns in the panel.
-        float colsMm = cols * layout::kColPitch;
-        float x0 = (px2mm(box.size.x) - colsMm) / 2.f;
-
-        int col = 0;
-        for (int c = 0; c < 4; c++)
-        {
-            float x = x0 + layout::kColPitch * (col + 0.5f);
-            for (int i = 0; i < USeqModule::N; i++)
-            {
-                PortWidget* p = ports[c][i];
-                bool visible = i < counts.c[c];
-                if (!visible && p->isVisible() && module)
-                    APP->scene->rack->clearCablesOnPort(p); // jack removed
-                p->setVisible(visible);
-                float y = layout::kFirstRowY + layout::kRowPitch * i;
-                p->box.pos = mm2px(Vec(x, y)).minus(p->box.size.div(2));
-                if (lights[c][i])
-                {
-                    lights[c][i]->setVisible(visible);
-                    lights[c][i]->box.pos =
-                        mm2px(Vec(x + 5.0f, y - 4.3f)).minus(lights[c][i]->box.size.div(2));
-                }
-            }
-            if (counts.c[c] > 0)
-                col++;
-        }
-        panel->x0Mm = x0;
-
-        display->box.size = mm2px(Vec(px2mm(box.size.x) - 2 * layout::kMargin, layout::kDisplayH));
-
-        screws[0]->box.pos = Vec(RACK_GRID_WIDTH, 0);
-        screws[1]->box.pos = Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0);
-        screws[2]->box.pos = Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH);
-        screws[3]->box.pos =
-            Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH);
-
-        laidOut = counts;
-    }
-
-    void step() override
-    {
-        USeqModule* m = getModule<USeqModule>();
-        if (m)
-        {
-            Counts now = countsOf(m);
-            if (now != laidOut || first)
-            {
-                float oldWidth = box.size.x;
-                relayout(now);
-                // Push neighbours aside if we grew.
-                if (box.size.x != oldWidth && APP->scene && APP->scene->rack)
-                    APP->scene->rack->setModulePosForce(this, box.pos);
-                first = false;
-            }
-        }
-        ModuleWidget::step();
+        addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, 0)));
+        addChild(createWidget<ScrewBlack>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
+        addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+        addChild(createWidget<ScrewBlack>(
+            Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
     }
 
     void appendContextMenu(Menu* menu) override
@@ -635,15 +550,7 @@ struct USeqWidget : ModuleWidget
             m->port ? string::f("Editor: open with ?nativeBridge=%d", m->port)
                     : std::string("Editor: no free port")));
 
-        std::vector<std::string> counts;
-        for (int i = 0; i <= USeqModule::N; i++)
-            counts.push_back(std::to_string(i));
-        menu->addChild(createIndexPtrSubmenuItem("Gate inputs", counts, &m->gateIns));
-        menu->addChild(createIndexPtrSubmenuItem("CV inputs", counts, &m->cvIns));
-        menu->addChild(createIndexPtrSubmenuItem("CV outputs", counts, &m->cvOuts));
-        menu->addChild(createIndexPtrSubmenuItem("Gate outputs", counts, &m->gateOuts));
 
-        menu->addChild(new MenuSeparator);
         std::vector<std::string> rates;
         for (int i = 0; i < kNumFrameRates; i++)
             rates.push_back(string::f("%d Hz", kFrameRates[i]));

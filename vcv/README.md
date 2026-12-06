@@ -3,11 +3,14 @@
 The uSEQ signal engine running as a VCV Rack module, live-coded from the uSEQ
 editor exactly like the hardware.
 
-- **Jacks:** up to 8 gate inputs (`in1`-`in8`), 8 CV inputs (`ain1`-`ain8`),
-  8 CV outputs (`a1`-`a8`) and 8 gate outputs (`d1`-`d8`). How many of each
-  appear is set from the right-click menu, and the panel resizes to fit
-  (default: the hardware 1.0 layout, 2 gate in / 2 CV in / 3 CV out /
-  3 gate out). `in3`-`in8` and `ain3`-`ain8` exist only in this build.
+- **Jacks:** 8 gate inputs (`in1`-`in8`), 8 CV inputs (`ain1`-`ain8`),
+  8 CV outputs (`a1`-`a8`) and 8 gate outputs (`d1`-`d8`), on a 12 HP panel.
+  `in3`-`in8` and `ain3`-`ain8` exist only in this build.
+- **Saved in the patch:** the module's program is stored in the patch as
+  ModuLisp forms (`"code"` in the module's data: `(define ...)` for values
+  and tables, `(defn ...)` for functions, `(a1 ...)` etc. for outputs) and
+  evaluated again when the patch loads. `(memory-save)` succeeds but has
+  nothing to do: saving the patch (or Rack's autosave) keeps the code.
 - **Frame rate:** the engine runs one frame every N samples at a fixed rate
   (250 Hz-4 kHz, default 1 kHz), not "as fast as possible" like the hardware.
   Time comes from Rack's sample count, so sequences follow Rack's engine.
@@ -22,8 +25,8 @@ editor exactly like the hardware.
 
 ## Panel
 
-Drawn in code (it changes width) in the style of the Emute Lab Myriad
-faceplate (`graphics/myriad`, Faceplate V5b): black, Anybody type in pink,
+Drawn in code in the style of the Emute Lab Myriad
+faceplate (`graphics/myriad`, Faceplate V5b): black, Anybody type in pink, blue text on the display,
 the Emute Lab logo, white rings marking outputs, pink LEDs on CV outputs and
 blue on gate outputs. `res/fonts/Anybody-*.ttf` are static Medium/Light
 instances of the variable Anybody font (SIL OFL 1.1, `Anybody-OFL.txt`);
@@ -36,6 +39,11 @@ Needs the Rack 2 SDK. `RACK_DIR` defaults to `~/src/rack-sdk/Rack-SDK`.
     make              # build plugin.so (engine compiled from ../uSEQ/src)
     make install      # install into the Rack user plugins folder
     make host-test    # engine + protocol test, no Rack needed
+
+GitHub Actions (`.github/workflows/vcv-plugin.yml`) builds the plugin for
+Linux, Windows and macOS (Intel and Apple Silicon) on every push that
+touches `vcv/` or `uSEQ/src/`; the `.vcvplugin` files are the run's
+artifacts.
 
 The WebSocket server (`src/WsServer.*`) has no external dependencies.
 `src/UseqHost.*` wraps the engine and the firmware's serial protocol with
@@ -51,5 +59,10 @@ Open useq-perform (v1.2.0 or later) with the `nativeBridge` URL parameter:
 ## Not yet
 
 - The editor is not told about the module's jack layout.
-- Code is not saved in the patch (`memory-save` reports this).
 - No external clock sync from a gate input.
+
+## Licence
+
+The plugin, like uSEQ, is licensed under the Mozilla Public License 2.0
+(`LICENSE-MPL-2.0.txt`). The Anybody fonts are under the SIL OFL 1.1
+(`res/fonts/Anybody-OFL.txt`).
