@@ -67,10 +67,20 @@ struct SerialProtocol {
     void* host_write_ctx   = nullptr;
     uint64_t host_time_us  = 0;
     uint64_t host_last_stream_us = 0;
+    // Optional: returns a JSON array for hello's "modules" field (e.g. the
+    // VCV plugin's ring expanders). Called with host_write_ctx.
+    using HostModulesFn = const char* (*)(void* ctx);
+    HostModulesFn host_modules_json = nullptr;
 #endif
 
     // ── Send (must-deliver) ────────────────────────────────────────────────
     void send_eval_response(const sig::EvalResult& result);
+    // Answer a request later (e.g. after expanders reply): explicit request
+    // id, and optionally a module name per diagnostic ("module" field).
+    void send_eval_response(const sig::EvalResult& result, const char* request_id,
+                            const char* const* diagnostic_modules);
+    // Request id of the eval just returned by read_command().
+    const char* request_id() const { return m_request_id; }
 
     // ── Send (opportunistic — may be dropped if TX full) ───────────────────
     void send_diagnostics(const sig::Diagnostic* diags, uint8_t count);

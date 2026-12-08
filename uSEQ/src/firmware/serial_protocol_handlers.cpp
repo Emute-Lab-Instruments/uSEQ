@@ -69,7 +69,12 @@ void SerialProtocol::handle_hello(const char* /*payload*/, size_t /*len*/)
 #ifdef ENABLE_I2C_NETWORKING
         .field_raw("modules", build_modules_json())
 #endif
-        .field_raw("config", config.build())
+        ;
+#if !defined(ENABLE_I2C_NETWORKING) && !defined(ARDUINO)
+    if (host_modules_json)
+        response.field_raw("modules", host_modules_json(host_write_ctx));
+#endif
+    response.field_raw("config", config.build())
         .field("requestId", m_request_id)
         .object_end();
 

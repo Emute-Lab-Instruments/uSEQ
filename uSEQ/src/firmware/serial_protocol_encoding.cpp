@@ -14,6 +14,13 @@ namespace firmware {
 
 void SerialProtocol::send_eval_response(const sig::EvalResult& result)
 {
+    send_eval_response(result, m_request_id, nullptr);
+}
+
+void SerialProtocol::send_eval_response(const sig::EvalResult& result,
+                                        const char* request_id,
+                                        const char* const* diagnostic_modules)
+{
     JsonBuilder b;
     b.object_begin()
         .field("type", "response")
@@ -65,13 +72,15 @@ void SerialProtocol::send_eval_response(const sig::EvalResult& result)
                 diag_arr.field("message", d.message);
             if (d.suggestion)
                 diag_arr.field("suggestion", d.suggestion);
+            if (diagnostic_modules && diagnostic_modules[i])
+                diag_arr.field("module", diagnostic_modules[i]);
             diag_arr.object_end();
         }
         diag_arr.array_end();
         b.field_raw("diagnostics", diag_arr.build());
     }
 
-    b.field("requestId", m_request_id)
+    b.field("requestId", request_id ? request_id : "")
         .object_end();
 
     write_json_str(b.build().c_str());

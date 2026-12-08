@@ -44,6 +44,12 @@ void RingNode::set_link(ILinkPort* link)
     m_cur_len = m_cur_pos = 0;
     m_forwarding  = false;
     m_forward_run = 0;
+    // The ring may have changed: number the expanders again straight away.
+    if (m_role == Role::Main)
+    {
+        m_next_enum_us = 0.0;
+        m_settled      = false;
+    }
 }
 
 // ── Polling ────────────────────────────────────────────────────────────────

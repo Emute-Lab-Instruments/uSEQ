@@ -274,6 +274,7 @@ Sent by the editor immediately on port open. Retried per §4.2. (See `uSEQ/src/f
 | `target` | string | yes | Exact build target (`musicthing`, `hardware_v0_2`, or `hardware_v1_0`; native tests report `unknown`). |
 | `capabilities` | string[] | yes | Additive feature identifiers. Editors ignore unknown names and gate optional requests on advertised names. |
 | `modules` | object[] | yes when I2C networking is compiled | Startup-discovered subordinate modules. A missing/corrupt factory record uses `identityStatus:"unidentified-prototype"` and `autoUpdateSafe:false`; see [i2c-expander.md](i2c-expander.md). |
+| | | | Hosts without I2C may also list modules (the VCV Rack plugin lists its ring expanders as `{"kind":"ring-expander","product":"uSEQ-Mini8o","connectedVia":"ring","position":1,"range":"a9-a16","uid":…}`). |
 | `config` | object | yes | I/O configuration; see below. |
 
 **`config.inputs`** is an array of `{index, name}` describing externally
@@ -431,7 +432,7 @@ the device.
 | `success` | bool | yes | `false` iff the eval produced an error diagnostic that aborted execution. Compile-time warnings do not flip success to false. |
 | `text` | string | optional | The eval's return value rendered as a string. Empty string if the result is unprintable or `nil`. |
 | `console` | string | optional | Captured stdout from `print`/`println` invocations during the eval, accumulated as a single string. Empty string if nothing was printed. |
-| `diagnostics` | array | optional | Diagnostics produced during compile or evaluation; see [diagnostics.md](diagnostics.md). Per §5.9, these are also delivered embedded in this response (not just as standalone frames). |
+| `diagnostics` | array | optional | Diagnostics produced during compile or evaluation; see [diagnostics.md](diagnostics.md). Per §5.9, these are also delivered embedded in this response (not just as standalone frames). With expander modules, a diagnostic may carry `module` (`"main"`, `"expander-1"`, …) naming where the code ran; `start`/`end` always refer to the request's code. |
 | `meta` | object \| null | optional | Structured side-channel data (e.g. transport state changes resulting from the eval). When non-null, the editor dispatches this to interested subscribers. May be `null` (or absent) for evals that produce no side-effect metadata. |
 
 Per [failure-model.md](failure-model.md) and [firmware.md §7.2](firmware.md),
