@@ -12,8 +12,13 @@
 //
 // The engine's program (cells, functions, outputs) is saved in the patch as
 // ModuLisp forms and re-evaluated when the patch loads.
+//
+// uSEQ-Mini8o expanders placed next to it (either side, up to 4) form an
+// expander ring with it (RingFabric.hpp, vcv/docs/mini8o-expander-plan.md).
 
 #include "plugin.hpp"
+#include "RingFabric.hpp"
+#include "Style.hpp"
 #include "UseqHost.hpp"
 #include "WsServer.hpp"
 
@@ -45,10 +50,17 @@ struct USeqModule : Module
 
     // ── Engine ───────────────────────────────────────────────────────────
     UseqHost host;
-    double timeSec = 0.0;
+    int64_t sampleCount = 0; // samples since the module started: engine clock
     int samplesPerFrame = 1;
     int sampleInFrame = 0;  // position within the current frame
-    int pendingSamples = 0; // samples since the last engine frame ran
+
+    // ── Expander ring ────────────────────────────────────────────────────
+    std::shared_ptr<RingGeneration> ringGen;
+    std::vector<Module*> ringModules;    // expanders, in ring order
+    std::vector<int64_t> ringIds;        // their module ids
+    ring::PipePort ringPort;
+    dsp::ClockDivider ringCheck;
+    bool ringDirty = true;
     float cvPrev[N] = {}, cvCur[N] = {};
     bool gateCur[N] = {};
     dsp::ClockDivider lightDivider;
@@ -73,6 +85,7 @@ struct USeqModule : Module
             configOutput(GATE_OUT + i, string::f("Gate out %d (d%d)", i + 1, i + 1));
         }
         lightDivider.setDivision(64);
+        ringCheck.setDivision(256);
 
         server.setOnOpen([this](int, const std::string& origin) {
             INFO("uSEQ: editor connected%s%s", origin.empty() ? "" : " from ",
@@ -169,6 +182,8 @@ struct USeqModule : Module
         outStatus = status;
         if (server.clientCount() > 0)
             outStatus += " \xc2\xb7 connected";
+        if (int n = host.expanderCount())
+            outStatus += string::f(" \xc2\xb7 %d exp", n);
     }
 
     // ── Audio ────────────────────────────────────────────────────────────
@@ -179,12 +194,96 @@ struct USeqModule : Module
             1, (int)std::lround(e.sampleRate / kFrameRates[frameRateIndex]));
     }
 
+    void onExpanderChange(const ExpanderChangeEvent& e) override
+    {
+        ringDirty = true;
+        Module::onExpanderChange(e);
+    }
+
+    // Find the Mini8o modules touching this one and (re)build the ring if
+    // they changed. Also renews this module's claim on each of them.
+    void updateRing(int64_t frame)
+    {
+        std::vector<Module*> right, left;
+        Module* m = rightExpander.module;
+        while (m && mini8oSlot(m) && right.size() < 4)
+        {
+            right.push_back(m);
+            m = m->rightExpander.module;
+        }
+        m = leftExpander.module;
+        while (m && mini8oSlot(m))
+        {
+            left.push_back(m);
+            m = m->leftExpander.module;
+        }
+        // Expanders between this module and another uSEQ on the left belong
+        // to that one.
+        if (m && m->model == modelUSeq)
+            left.clear();
+
+        std::vector<Module*> order = right;
+        for (auto it = left.rbegin(); it != left.rend() && order.size() < 4; ++it)
+            order.push_back(*it);
+        std::vector<int64_t> ids;
+        for (Module* e : order)
+            ids.push_back(e->id);
+
+        if (ids != ringIds || !ringGen)
+        {
+            ringIds     = ids;
+            ringModules = order;
+            if (order.empty())
+            {
+                host.setRingLink(nullptr, (uint32_t)id);
+                ringGen.reset();
+            }
+            else
+            {
+                ringGen = std::make_shared<RingGeneration>(order.size() + 1);
+                ringPort.set(ringGen->tx(0), ringGen->rx(0));
+                host.setRingLink(nullptr, (uint32_t)id);
+                host.setRingLink(&ringPort, (uint32_t)id);
+                for (size_t i = 0; i < order.size(); i++)
+                {
+                    RingSlot* slot = mini8oSlot(order[i]);
+                    std::lock_guard<std::mutex> lock(slot->mutex);
+                    slot->generation = ringGen;
+                    slot->index      = (int)i + 1;
+                    slot->changed    = true;
+                }
+            }
+        }
+        for (Module* e : ringModules)
+            mini8oSlot(e)->claimedFrame = frame;
+    }
+
     void process(const ProcessArgs& args) override
     {
+        const int64_t frame = APP->engine->getFrame();
+        if (ringCheck.process() || ringDirty)
+        {
+            ringDirty = false;
+            updateRing(frame);
+        }
+
+        // Jacks every sample: shared round the ring at its own rate.
+        for (int i = 0; i < N; i++)
+        {
+            host.setGateIn(i, inputs[GATE_IN + i].getVoltage() >= 1.f);
+            host.setCvIn(i, inputs[CV_IN + i].getVoltage() / 10.0);
+        }
+        if (ringGen)
+        {
+            // Pipes run on Rack's frame clock, shared by every module.
+            ringPort.setNow(double(frame) / args.sampleRate * 1e6);
+            host.ringPoll(double(sampleCount) / args.sampleRate * 1e6);
+        }
+
         if (sampleInFrame == 0)
             runFrame(args.sampleRate);
         sampleInFrame++;
-        pendingSamples++;
+        sampleCount++;
 
         // Outputs every sample: CV held or interpolated across the frame.
         const float frac = interpolate ? (float)sampleInFrame / samplesPerFrame : 1.f;
@@ -212,17 +311,10 @@ struct USeqModule : Module
 
     void runFrame(float sampleRate)
     {
-        // Time advances by the samples since the last frame (0 on the first).
-        timeSec += (double)pendingSamples / sampleRate;
-        pendingSamples = 0;
+        // Time from the sample count, so sequences stay locked to Rack.
+        const double timeSec = (double)sampleCount / sampleRate;
         samplesPerFrame =
             std::max(1, (int)std::lround(sampleRate / kFrameRates[frameRateIndex]));
-
-        for (int i = 0; i < N; i++)
-        {
-            host.setGateIn(i, inputs[GATE_IN + i].getVoltage() >= 1.f);
-            host.setCvIn(i, inputs[CV_IN + i].getVoltage() / 10.0);
-        }
 
         if (!host.tick(timeSec))
             return; // engine busy compiling: hold this frame's outputs
@@ -298,9 +390,6 @@ struct USeqModule : Module
 
 // ── Widgets ────────────────────────────────────────────────────────────────
 
-// Inverse of Rack's mm2px().
-static float px2mm(float px) { return px * MM_PER_IN / SVG_DPI; }
-
 namespace layout
 {
 const float kMargin    = 3.0f;   // mm
@@ -339,23 +428,6 @@ static float columnXMm(int c)
 }
 static float rowYMm(int i) { return layout::kFirstRowY + layout::kRowPitch * i; }
 
-// Emute Lab panel colours (graphics/myriad, Faceplate V5b).
-namespace colours
-{
-static const NVGcolor kPanel = nvgRGB(0x00, 0x00, 0x00);
-static const NVGcolor kPink  = nvgRGB(0xf4, 0xa7, 0xb0); // labels, logo mark
-static const NVGcolor kBlue  = nvgRGB(0x29, 0xb2, 0xef); // display text (Rack's blue LED)
-static const NVGcolor kDimBlue = nvgRGB(0x1d, 0x7d, 0xa8); // display status line
-static const NVGcolor kWhite = nvgRGB(0xff, 0xff, 0xff); // output rings
-} // namespace colours
-
-// Myriad-style LEDs: pink for CV outputs, blue for gate outputs.
-template <typename TBase = GrayModuleLightWidget>
-struct TPinkLight : TBase
-{
-    TPinkLight() { this->addBaseColor(nvgRGB(0xff, 0x2e, 0xa6)); }
-};
-
 // Panel drawn in code (it changes width), in the style of the Emute Lab
 // Myriad faceplate: black, Anybody type in pink, the logo at the top, the
 // module name spaced out at the bottom, white rings marking outputs.
@@ -371,23 +443,7 @@ struct USeqPanel : Widget
     void draw(const DrawArgs& args) override
     {
         NVGcontext* vg = args.vg;
-        nvgBeginPath(vg);
-        nvgRect(vg, 0, 0, box.size.x, box.size.y);
-        nvgFillColor(vg, colours::kPanel);
-        nvgFill(vg);
-
-        // Logo, centred between the top screws.
-        if (logo && logo->handle && logo->handle->width > 0)
-        {
-            // Leave the screws (5-10 mm from each edge) clear.
-            const float w = mm2px(std::min(24.f, px2mm(box.size.x) - 22.f));
-            const float s = w / logo->handle->width;
-            nvgSave(vg);
-            nvgTranslate(vg, (box.size.x - w) / 2, mm2px(2.2f));
-            nvgScale(vg, s, s);
-            window::svgDraw(vg, logo->handle);
-            nvgRestore(vg);
-        }
+        drawEmutePanel(vg, box.size, logo, "uSEQ-VCV");
 
         // Rings around the output jacks.
         for (int c = 0; c < 4; c++)
@@ -395,21 +451,11 @@ struct USeqPanel : Widget
             if (kColumns[c].isInput)
                 continue;
             for (int i = 0; i < USeqModule::N; i++)
-            {
-                nvgBeginPath(vg);
-                nvgCircle(vg, mm2px(columnXMm(c)), mm2px(rowYMm(i)), mm2px(layout::kRingR));
-                nvgStrokeColor(vg, colours::kWhite);
-                nvgStrokeWidth(vg, mm2px(0.35f));
-                nvgStroke(vg);
-            }
+                drawOutputRing(vg, mm2px(Vec(columnXMm(c), rowYMm(i))), layout::kRingR);
         }
 
-        // Static instances of the variable Anybody font: nanovg can only
-        // use a variable font's default (Thin) instance.
-        std::shared_ptr<window::Font> font = APP->window->loadFont(
-            asset::plugin(pluginInstance, "res/fonts/Anybody-Medium.ttf"));
-        std::shared_ptr<window::Font> light = APP->window->loadFont(
-            asset::plugin(pluginInstance, "res/fonts/Anybody-Light.ttf"));
+        std::shared_ptr<window::Font> font = anybodyMedium();
+        std::shared_ptr<window::Font> light = anybodyLight();
         if (font && light)
         {
             nvgFontFaceId(vg, font->handle);
@@ -432,12 +478,6 @@ struct USeqPanel : Widget
                         mm2px(rowYMm(i)), n, nullptr);
             }
 
-            // Module name, spaced out like MYRIAD.
-            nvgFontFaceId(vg, light->handle);
-            nvgFontSize(vg, 13.f);
-            nvgTextLetterSpacing(vg, 2.f);
-            nvgText(vg, box.size.x / 2, box.size.y - mm2px(4.9f), "uSEQ-VCV", nullptr);
-            nvgTextLetterSpacing(vg, 0.f);
         }
         Widget::draw(args);
     }

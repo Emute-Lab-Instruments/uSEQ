@@ -24,7 +24,7 @@ public:
         std::function<void(int clientId, const std::string& payload, bool binary)>;
     using EventHandler = std::function<void(int clientId, const std::string& info)>;
     // Called on the server thread every loop iteration (at least every
-    // 5 ms), outside any server lock: a place to flush queued output.
+    // 1 ms), outside any server lock: a place to flush queued output.
     using IdleHandler = std::function<void()>;
 
     WsServer();

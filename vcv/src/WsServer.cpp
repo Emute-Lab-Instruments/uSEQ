@@ -479,8 +479,9 @@ void WsServer::run()
         }
 
         // Short timeout: stop() is noticed promptly and onIdle runs often
-        // enough to stream values to the editor smoothly.
-        int ready = SOCK_POLL(fds.data(), (unsigned long)fds.size(), 5);
+        // enough to stream values to the editor smoothly and to apply code
+        // at its agreed ring time within about a millisecond.
+        int ready = SOCK_POLL(fds.data(), (unsigned long)fds.size(), 1);
         if (ready <= 0)
             continue;
 

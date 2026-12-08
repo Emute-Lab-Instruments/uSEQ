@@ -17,7 +17,19 @@
       "slug": "uSEQ",
       "name": "uSEQ-VCV",
       "description": "Livecodeable ModuLisp sequencer, driven from the uSEQ editor",
-      "tags": ["Sequencer", "Utility"]
+      "tags": [
+        "Sequencer",
+        "Utility"
+      ]
+    },
+    {
+      "slug": "uSEQMini8o",
+      "name": "uSEQ-Mini8o",
+      "description": "8 bipolar CV outputs that extend a uSEQ-VCV module through its expander ring",
+      "tags": [
+        "Expander",
+        "Sequencer"
+      ]
     }
   ]
 }

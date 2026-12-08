@@ -1,35 +1,43 @@
 #pragma once
-// UseqHost — runs one uSEQ signal engine plus the firmware's JSON wire
-// protocol, independent of VCV Rack so it can be tested as a plain program.
+// UseqHost — the main uSEQ module without VCV Rack: one UseqEngine, the
+// firmware's JSON wire protocol for the editor, and the main end of the
+// expander ring (uSEQ/src/ring, vcv/docs/mini8o-expander-plan.md).
 //
 // Threading contract:
-//   * Network side (receive / takeOutbound / pumpEvents) runs on any one
-//     non-audio thread. It takes the host lock and may block briefly, e.g.
-//     while compiling code.
-//   * Audio side (setInputs / tick / outputs) runs on the audio thread.
-//     tick() only try_locks: if the network side is busy compiling, the
-//     frame is skipped and the previous outputs stay valid.
+//   * Network side (receive / pumpEvents / takeOutbound / resetSession)
+//     runs on one non-audio thread. It may block briefly while compiling.
+//   * Audio side (setGateIn / setCvIn / ringPoll / tick / outputs) runs on
+//     the audio thread and never blocks: ticks try_lock the engine, ring
+//     mailboxes are try_locked.
 //
-// Jack-to-engine mapping (USEQ_EXTENDED_INPUTS, graph_builder.cpp):
-//   gate in 1-2 -> in1-in2 (slots 0-1)    gate in 3-8 -> in3-in8 (slots 16-21)
-//   cv in 1-2   -> ain1-ain2 (slots 8-9)  cv in 3-8   -> ain3-ain8 (slots 22-27)
-//   cv out n    -> a<n> (slot n-1)        gate out n  -> d<n> (slot 8+n-1)
+// With expanders linked, code for a9 and up goes to the expander that owns
+// it, definitions go to every module, and all of a request's code is
+// applied at one ring time a few ms ahead so every module switches
+// together. The editor gets one response when every module has answered.
+
+#include "UseqEngine.hpp"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
 
+namespace ring
+{
+struct ILinkPort;
+}
+
 class UseqHost
 {
 public:
-    static constexpr int kMaxCvOut   = 8;
-    static constexpr int kMaxGateOut = 8;
-    static constexpr int kMaxCvIn    = 8;
-    static constexpr int kMaxGateIn  = 8;
+    static constexpr int kMaxCvOut   = UseqEngine::kCvOut;
+    static constexpr int kMaxGateOut = UseqEngine::kGateOut;
+    static constexpr int kMaxCvIn    = UseqEngine::kCvIn;
+    static constexpr int kMaxGateIn  = UseqEngine::kGateIn;
 
     UseqHost();
     ~UseqHost();
@@ -37,9 +45,9 @@ public:
     UseqHost& operator=(const UseqHost&) = delete;
 
     // ── Network side ────────────────────────────────────────────────────
-    // Feed bytes received from the editor; evaluates any complete requests.
+    // Feed bytes received from the editor; evaluates or routes requests.
     void receive(const uint8_t* bytes, size_t len);
-    // Report queued gate-input edges to the editor (hw-input frames).
+    // Report gate edges (hw-input), apply due code, answer finished requests.
     void pumpEvents();
     // Move out everything queued for the editor (JSON lines and binary
     // STREAM frames, in order). Empty if nothing is pending.
@@ -48,31 +56,40 @@ public:
     void resetSession();
 
     // ── Patch persistence (any non-audio thread) ────────────────────────
-    // The engine's program as ModuLisp forms, in an order that rebuilds it:
-    // (define name value) for numbers and data, (defn name [params] body)
-    // for functions, (a1 body) etc. for outputs.
-    std::vector<std::string> saveState();
-    // Clear the engine and evaluate saveState() forms into it. Returns how
-    // many forms failed (0 = everything restored).
-    int loadState(const std::vector<std::string>& forms);
+    std::vector<std::string> saveState() { return eng.saveState(); }
+    int loadState(const std::vector<std::string>& forms) { return eng.loadState(forms); }
 
     // ── Audio side ──────────────────────────────────────────────────────
-    // gateIn: true/false levels; cvIn: normalised 0..1 values.
+    // Jack values, every sample (shared round the ring) or at least before
+    // every tick. gateIn: levels; cvIn: normalised 0..1 values.
     void setGateIn(int index, bool high);
     void setCvIn(int index, double value);
-    // Runs one engine frame at time t (seconds, monotonic). Returns false
-    // if the frame was skipped because the network side holds the engine.
+    // One engine frame at time t (seconds, the same clock as ringPoll).
+    // Returns false if skipped because the engine was busy.
     bool tick(double t);
-    double cvOut(int index) const;   // engine value of a<index+1>
-    bool gateOut(int index) const;   // d<index+1> > 0.5
+    double cvOut(int index) const { return eng.cvOut(index); }
+    bool gateOut(int index) const { return eng.gateOut(index); }
+    uint64_t skippedFrames() const { return eng.skippedFrames(); }
 
-    // Frames skipped since construction because the engine was busy.
-    uint64_t skippedFrames() const { return skipped.load(); }
+    // ── Ring (audio thread) ─────────────────────────────────────────────
+    // The link to the first expander and from the last (null: no ring).
+    void setRingLink(ring::ILinkPort* link, uint32_t uid);
+    // Move ring bytes; call every sample with the ring clock in us.
+    void ringPoll(double nowUs);
+    // Expanders currently in the ring map (any thread).
+    int expanderCount() const { return expanders.load(); }
+
+    UseqEngine& engine() { return eng; }
 
 private:
     struct Impl;
+    static void onTick(void* ctx, double logicalTime, double wallTime, const double* outputs,
+                       size_t outputCount, const double* inputs, size_t inputCount);
+    static const char* modulesJson(void* ctx);
+    void handleEval(const char* code, size_t n);
+
+    UseqEngine eng;
     std::unique_ptr<Impl> impl;
-    std::mutex mutex;
-    std::atomic<uint64_t> skipped{0};
-    std::atomic<int> failureMode{0}; // sig::FailureMode, see executor.h
+    std::atomic<int> expanders{0};
+    std::atomic<double> ringNow{0.0};
 };

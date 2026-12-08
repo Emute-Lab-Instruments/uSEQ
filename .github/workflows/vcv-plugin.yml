@@ -10,11 +10,13 @@ on:
     paths:
       - "vcv/**"
       - "uSEQ/src/**"
+      - "test/ring/**"
       - ".github/workflows/vcv-plugin.yml"
   pull_request:
     paths:
       - "vcv/**"
       - "uSEQ/src/**"
+      - "test/ring/**"
       - ".github/workflows/vcv-plugin.yml"
   workflow_dispatch:
 
@@ -90,3 +92,10 @@ jobs:
           unzip -q Rack-SDK.zip
       - name: Engine and protocol test
         run: make -C vcv -j3 host-test RACK_DIR="$HOME/Rack-SDK"
+      - name: Expander ring under ThreadSanitizer
+        run: make -C vcv -j3 host-test-tsan RACK_DIR="$HOME/Rack-SDK"
+      - name: Ring library unit tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined \
+            -o /tmp/test_ring test/ring/test_ring.cpp uSEQ/src/ring/*.cpp
+          /tmp/test_ring

@@ -24,7 +24,9 @@ ENGINE_SOURCES := \
 	signal_engine/synth_graph.cpp signal_engine/program_semantics.cpp \
 	signal_engine/temporal_query.cpp \
 	firmware/serial_protocol.cpp firmware/serial_protocol_dispatch.cpp \
-	firmware/serial_protocol_encoding.cpp firmware/serial_protocol_handlers.cpp
+	firmware/serial_protocol_encoding.cpp firmware/serial_protocol_handlers.cpp \
+	ring/ring_packet.cpp ring/ring_node.cpp ring/ring_router.cpp \
+	ring/ring_streams.cpp ring/ring_time.cpp
 ENGINE_OBJECTS := $(patsubst %.cpp, build/engine/%.cpp.o, $(ENGINE_SOURCES))
 OBJECTS += $(ENGINE_OBJECTS)
 
@@ -50,13 +52,33 @@ build/engine/%.cpp.o: $(ENGINE_DIR)/%.cpp
 
 -include $(ENGINE_OBJECTS:.o=.d)
 
-# ── Host test (no Rack) ───────────────────────────────────────────────────
-build/host_test: test/host_test.cpp build/src/UseqHost.cpp.o $(ENGINE_OBJECTS)
+# ── Host tests (no Rack) ──────────────────────────────────────────────────
+HOST_OBJECTS := build/src/UseqEngine.cpp.o build/src/UseqHost.cpp.o \
+	build/src/UseqExpander.cpp.o $(ENGINE_OBJECTS)
+HOST_TEST_FLAGS := -std=c++17 -O2 -Wall -Wextra -Isrc -I$(ENGINE_DIR) $(ENGINE_DEFINES)
+
+build/host_test: test/host_test.cpp $(HOST_OBJECTS)
 	@mkdir -p $(@D)
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -Isrc -I$(ENGINE_DIR) $(ENGINE_DEFINES) \
-		-o $@ $^ -lpthread
+	$(CXX) $(HOST_TEST_FLAGS) -o $@ $^ -lpthread
 
-host-test: build/host_test
+build/ring_host_test: test/ring_host_test.cpp $(HOST_OBJECTS)
+	@mkdir -p $(@D)
+	$(CXX) $(HOST_TEST_FLAGS) -o $@ $^ -lpthread
+
+host-test: build/host_test build/ring_host_test
 	./build/host_test
+	./build/ring_host_test
 
-.PHONY: host-test
+# Same tests under ThreadSanitizer, built from scratch in build/tsan.
+TSAN_SOURCES := test/ring_host_test.cpp src/UseqEngine.cpp src/UseqHost.cpp \
+	src/UseqExpander.cpp $(addprefix $(ENGINE_DIR)/, $(ENGINE_SOURCES))
+build/tsan/ring_host_test: $(TSAN_SOURCES)
+	@mkdir -p $(@D)
+	$(CXX) $(HOST_TEST_FLAGS) -g -fsanitize=thread -include $(ENGINE_DIR)/pch.h \
+		-o $@ $(TSAN_SOURCES) -lpthread
+
+host-test-tsan: build/tsan/ring_host_test
+	# setarch -R: newer kernels randomise memory too much for TSan.
+	setarch "$$(uname -m)" -R ./build/tsan/ring_host_test --threads
+
+.PHONY: host-test host-test-tsan

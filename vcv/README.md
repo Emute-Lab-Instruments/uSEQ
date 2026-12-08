@@ -23,6 +23,40 @@ editor exactly like the hardware.
   `ws://127.0.0.1:17890` (the next module takes 17891, and so on; the port
   is shown on the panel and in the menu).
 
+## uSEQ-Mini8o expanders
+
+`uSEQ-Mini8o` (8 HP, 8 bipolar CV outputs, copying the uSeqMini8o hardware)
+adds outputs to a uSEQ-VCV module. Place up to 4 of them touching the
+uSEQ-VCV module, on either side. They behave like the planned hardware
+expander ring (`docs/mini8o-expander-plan.md`):
+
+- Each expander runs its own engine. Code for its outputs, e.g.
+  `(a9 (sin bar))`, is sent to it and compiled there; errors come back to
+  the editor at the right place in your code, tagged with the module.
+- `define`, `defn`, `set`, `set-bpm` and other definitions run on every
+  module, so `(a9 (half depth))` works if `half` and `depth` are defined.
+  A request's code takes effect on all modules together, a few ms after
+  it's sent.
+- Each expander gets the next free bank of 8 (`a9`-`a16`, `a17`-`a24`, ...)
+  and keeps it. `(expanders)` lists them; `(expander-range 2 33)` gives the
+  expander at ring position 2 `a33`-`a40`. Ring order: the uSEQ-VCV module,
+  expanders to its right (nearest first), then those to its left (farthest
+  first).
+- Time and the main module's inputs come round the ring. With expanders
+  linked, every module (the main one too) reads `in1`-`in8` / `ain1`-`ain8`
+  4 ms late, so all agree on their values. Without expanders the main
+  module reads them straight away, as before.
+- Modules talk over imitated 1 Mbaud serial links, the speed planned for
+  the hardware, using the ring code the hardware will run
+  (`uSEQ/src/ring/`).
+- Each expander saves its own code and range in the patch. An expander that
+  isn't linked keeps running its code on its own clock.
+- Outputs: -5..+5 V by default (0-10 V or -10..+10 V in the menu). LEDs are
+  pink for positive, blue for negative; all blink pink on a range clash.
+  The light under the logo is on while linked.
+
+Code for `a9` and up only works in VCV Rack until the hardware ring exists.
+
 ## Panel
 
 Drawn in code in the style of the Emute Lab Myriad
@@ -38,7 +72,8 @@ Needs the Rack 2 SDK. `RACK_DIR` defaults to `~/src/rack-sdk/Rack-SDK`.
 
     make              # build plugin.so (engine compiled from ../uSEQ/src)
     make install      # install into the Rack user plugins folder
-    make host-test    # engine + protocol test, no Rack needed
+    make host-test    # engine, protocol and expander-ring tests, no Rack
+    make host-test-tsan   # the ring test under ThreadSanitizer
 
 GitHub Actions (`.github/workflows/vcv-plugin.yml`) builds the plugin for
 Linux, Windows and macOS (Intel and Apple Silicon) on every push that
@@ -46,8 +81,11 @@ touches `vcv/` or `uSEQ/src/`; the `.vcvplugin` files are the run's
 artifacts.
 
 The WebSocket server (`src/WsServer.*`) has no external dependencies.
-`src/UseqHost.*` wraps the engine and the firmware's serial protocol with
-no Rack dependency; `test/host_test.cpp` exercises it.
+`src/UseqEngine.*` wraps one engine; `src/UseqHost.*` adds the firmware's
+serial protocol and the main end of the ring; `src/UseqExpander.*` is an
+expander's engine and ring end. None depends on Rack: `test/host_test.cpp`
+and `test/ring_host_test.cpp` exercise them. The ring library's own tests
+are in `../test/ring/` (meson suite `ring_test`).
 
 ## Connect the editor
 
