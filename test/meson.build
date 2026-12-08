@@ -541,3 +541,22 @@ test('capability_provenance', python3,
 doc_source_paths = find_program('scripts/test_doc_source_paths.py')
 test('doc_source_paths', python3,
      args : [doc_source_paths.full_path()], timeout: 30)
+
+# ===== Expander ring (vcv/docs/mini8o-expander-plan.md) =====
+
+ring_test_exe = executable(
+  'test_ring',
+  sources : [
+    'ring/test_ring.cpp',
+    '../uSEQ/src/ring/ring_packet.cpp',
+    '../uSEQ/src/ring/ring_node.cpp',
+    '../uSEQ/src/ring/ring_router.cpp',
+    '../uSEQ/src/ring/ring_streams.cpp',
+    '../uSEQ/src/ring/ring_time.cpp',
+  ],
+  include_directories : test_inc,
+  cpp_args : test_args,
+  dependencies : [math_dep]
+)
+
+test('ring_test', ring_test_exe, timeout : 180)
