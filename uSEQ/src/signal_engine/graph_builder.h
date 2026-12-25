@@ -273,6 +273,7 @@ struct GraphBuilder {
     uint16_t compile_fast(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_slow(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_offset(TokenStream& ts, Scope& scope, TimeContext& ctx);
+    uint16_t compile_shift(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_loop_at(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_eval_at_time(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_rate_as(TokenStream& ts, Scope& scope, TimeContext& ctx);

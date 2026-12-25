@@ -24,13 +24,13 @@
     - sample: {output: a1, times: [0.0, 1.0]}
       expect_values: [1.5, 2.5]
 
-- name: shift-is-alias-of-offset
+- name: shift-uses-bars
   spec: time-warps.md §3.1
   tags: [smoke, time-warps]
   steps:
     - eval: "(a1 (shift 1.5 t))"
     - sample: {output: a1, times: [0.0, 1.0]}
-      expect_values: [1.5, 2.5]
+      expect_values: [3.0, 4.0]
 
 - name: fast-1-is-identity
   spec: time-warps.md §2.2

@@ -104,7 +104,8 @@ and `u/fm` return `(out + 1) / 2` in `[0, 1]`; `b/fm` returns `out` in
 `[-1, 1]`. `fm` holds no state (there is no feedback term), so it composes
 with time substitution. With non-integer ratios the output restarts when the
 phasor wraps; cycle-fraction phase offsets are written
-`(frac (+ phasor offset))`, since `shift` offsets time in seconds.
+`(frac (+ phasor offset))`. `shift` offsets time in bars, so it equals that
+only for `bar` itself or when it sits inside the `fast`.
 
 ### 2.2 Leaf and runtime-generated names
 

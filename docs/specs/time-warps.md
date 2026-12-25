@@ -95,9 +95,12 @@ substitution:
 - `(fast k expr)` means `(time-as (* k t) expr)`.
 - `(slow k expr)` means `(time-as (/ t k) expr)`.
 - `(offset k expr)` means `(time-as (+ t k) expr)`. `k` is in seconds.
-- `(shift k expr)` is an alias of `offset`.
+- `(shift k expr)` means `(time-as (+ t (* k bar-dur)) expr)`. `k` is in
+  bars, so `(shift 0.25 bar)` equals `(frac (+ bar 0.25))`. Inside `fast` or
+  `slow` the bar is the warped one: `(fast 4 (shift 0.25 bar))` is a quarter
+  of the fast cycle. Positive `k` moves the pattern earlier.
 
-(See `graph_builder.cpp`: `compile_fast()` compiles `k`, then sets `inner.t_node = pool.make_binop(Mul, ctx.t_node, k_node)` and compiles the body. `compile_slow()` uses `Div`, `compile_offset()` uses `Add`. The `shift` symbol is registered as an alias of `compile_offset()` in the dispatch table.)
+(See `graph_builder.cpp`: `compile_fast()` compiles `k`, then sets `inner.t_node = pool.make_binop(Mul, ctx.t_node, k_node)` and compiles the body. `compile_slow()` uses `Div`, `compile_offset()` uses `Add`. `compile_shift()` adds `k * (60 / bpm) * beats-per-bar`.)
 
 3.2 Dynamic arguments are allowed, but they are always stateless substitution.
 If `k` is a signal, `(fast k expr)` means `expr` sees `t' = k(t) * t` at each

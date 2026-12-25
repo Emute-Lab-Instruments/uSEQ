@@ -433,9 +433,9 @@ TEST_CASE("Golden semantics: time, phasors, and time substitutions",
     check_expr("offset uses seconds",
                "(offset 0.25 beat)",
                {{0.0, 0.5}, {0.125, 0.75}});
-    check_expr("shift aliases offset",
-               "(shift 0.25 beat)",
-               {{0.0, 0.5}, {0.125, 0.75}});
+    check_expr("shift uses bars",
+               "(shift 0.25 bar)",
+               {{0.0, 0.25}, {0.5, 0.5}, {1.5, 0.0}});
     check_expr("musical offset can use beat-dur",
                "(offset (* 0.5 beat-dur) beat)",
                {{0.0, 0.5}});
@@ -1132,9 +1132,9 @@ TEST_CASE("Golden semantics: alias semantics verification",
         }
     }
 
-    SECTION("shift and offset produce identical results") {
+    SECTION("shift by k bars equals offset by k bar-durs") {
         GoldenHarness h;
-        h.assign_ok("a1", "(offset 0.1 beat)");
+        h.assign_ok("a1", "(offset (* 0.1 bar-dur) beat)");
         h.assign_ok("a2", "(shift 0.1 beat)");
         auto w1 = h.sample_window("a1", 0.0, 0.49, 10);
         auto w2 = h.sample_window("a2", 0.0, 0.49, 10);

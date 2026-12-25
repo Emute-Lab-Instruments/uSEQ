@@ -2051,9 +2051,9 @@ TEST_CASE("Graph builder: fm", "[signal_engine][graph_builder][fm]") {
         // Elysiamorfs: frac(bar * phasorMul + phaseOffset), offset in cycles.
         REQUIRE(eval_at("(fm 0.1 0.2 2 (frac (+ (fast 2 bar) 0.25)))", 0.5) ==
                 Approx(ref_fm_unipolar(0.1, 0.2, 2.0, 0.75)).margin(1e-6));
-        // shift offsets time in seconds: t' = 0.75 s -> bar = 0.375.
+        // shift offsets time in bars: bar 0.25 + 0.25 = 0.5.
         REQUIRE(eval_at("(fm 0.1 0.2 2 (shift 0.25 bar))", 0.5) ==
-                Approx(ref_fm_unipolar(0.1, 0.2, 2.0, 0.375)).margin(1e-6));
+                Approx(ref_fm_unipolar(0.1, 0.2, 2.0, 0.5)).margin(1e-6));
     }
 
     SECTION("parameters can be signals") {
@@ -4038,32 +4038,45 @@ TEST_CASE("defn thorough function definition", "[signal_engine][cold_eval][defn]
     }
 }
 
-// ── shift alias ─────────────────────────────────────────────────────────────
+// ── shift ───────────────────────────────────────────────────────────────────
 
-TEST_CASE("shift is alias for offset", "[signal_engine][time_warp][shift]") {
-    // shift and offset should produce identical results
-    SECTION("shift matches offset with sin beat") {
-        double offset_val = eval_at("(offset 0.1 (sin beat))", 0.0);
-        double shift_val  = eval_at("(shift 0.1 (sin beat))", 0.0);
-        REQUIRE(offset_val != -99999.0); // ensure no error
-        REQUIRE(shift_val != -99999.0);
-        REQUIRE(offset_val == Approx(shift_val));
+TEST_CASE("shift offsets time in bars", "[signal_engine][time_warp][shift]") {
+    // Defaults: 120 bpm, 4 beats per bar -> bar-dur = 2 s.
+    SECTION("(shift k bar) equals (frac (+ bar k))") {
+        for (double t : {0.0, 0.3, 0.9, 1.7, 3.1}) {
+            for (double k : {0.125, 0.25, 0.5, 0.75}) {
+                INFO("t=" << t << " k=" << k);
+                REQUIRE(eval_at(("(shift " + std::to_string(k) + " bar)").c_str(), t) ==
+                        Approx(eval_at(("(frac (+ bar " + std::to_string(k) + "))").c_str(), t))
+                            .margin(1e-9));
+            }
+        }
     }
 
-    SECTION("shift matches offset at different time") {
-        double offset_val = eval_at("(offset 0.25 (sin beat))", 0.3);
-        double shift_val  = eval_at("(shift 0.25 (sin beat))", 0.3);
+    SECTION("shift by k bars equals offset by k bar-durs") {
+        double offset_val = eval_at("(offset (* 0.1 bar-dur) (sin beat))", 0.3);
+        double shift_val  = eval_at("(shift 0.1 (sin beat))", 0.3);
         REQUIRE(offset_val != -99999.0);
-        REQUIRE(shift_val != -99999.0);
         REQUIRE(offset_val == Approx(shift_val));
+        REQUIRE(eval_at("(offset 0.2 (sin beat))", 0.3) == Approx(shift_val));
     }
 
-    SECTION("shift with zero offset is identity") {
-        double plain  = eval_at("(sin beat)", 0.2);
-        double shifted = eval_at("(shift 0 (sin beat))", 0.2);
-        REQUIRE(plain != -99999.0);
-        REQUIRE(shifted != -99999.0);
-        REQUIRE(plain == Approx(shifted));
+    SECTION("inside fast, shift is a fraction of the fast cycle") {
+        // (fast 4 (shift 0.25 bar)) = frac(4*bar + 0.25)
+        for (double t : {0.0, 0.2, 0.6, 1.1}) {
+            INFO("t=" << t);
+            REQUIRE(eval_at("(fast 4 (shift 0.25 bar))", t) ==
+                    Approx(eval_at("(frac (+ (fast 4 bar) 0.25))", t)).margin(1e-9));
+        }
+    }
+
+    SECTION("shift of a phrase is in bars") {
+        // phrase defaults to 4 bars: 1 bar = a quarter phrase.
+        REQUIRE(eval_at("(shift 1 phrase)", 0.0) == Approx(0.25).margin(1e-9));
+    }
+
+    SECTION("shift with zero is identity") {
+        REQUIRE(eval_at("(shift 0 (sin beat))", 0.2) == Approx(eval_at("(sin beat)", 0.2)));
     }
 }
 

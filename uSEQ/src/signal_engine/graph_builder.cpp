@@ -191,7 +191,7 @@ void GraphBuilder::init_form_table() {
     add(sym.fast,         &GraphBuilder::compile_fast);
     add(sym.slow,         &GraphBuilder::compile_slow);
     add(sym.offset,       &GraphBuilder::compile_offset);
-    add(sym.shift,        &GraphBuilder::compile_offset);   // alias
+    add(sym.shift,        &GraphBuilder::compile_shift);
     add(sym.loop_at,      &GraphBuilder::compile_loop_at);
     add(sym.eval_at_time, &GraphBuilder::compile_eval_at_time);
 
@@ -1419,6 +1419,21 @@ uint16_t GraphBuilder::compile_offset(TokenStream& ts, Scope& scope, TimeContext
     if (amount == NODE_NONE) return NODE_NONE;
     TimeContext inner = ctx;
     inner.t_node = pool.make_binop(NodeOp::Add, ctx.t_node, amount);
+    return compile_expr(ts, scope, inner);
+}
+
+// (shift k expr): offset time by k bars, so (shift 0.25 bar) equals
+// (frac (+ bar 0.25)). Use offset for a shift in seconds.
+uint16_t GraphBuilder::compile_shift(TokenStream& ts, Scope& scope, TimeContext& ctx) {
+    uint16_t bars = compile_expr(ts, scope, ctx);
+    if (bars == NODE_NONE) return NODE_NONE;
+    uint16_t bpm = pool.make_cell_load(sym.bpm);
+    uint16_t bpb = pool.make_cell_load(sym.beats_per_bar);
+    uint16_t bar_dur = pool.make_binop(NodeOp::Mul,
+                           pool.make_binop(NodeOp::Div, pool.make_const(60.0), bpm), bpb);
+    TimeContext inner = ctx;
+    inner.t_node = pool.make_binop(NodeOp::Add, ctx.t_node,
+                       pool.make_binop(NodeOp::Mul, bars, bar_dur));
     return compile_expr(ts, scope, inner);
 }
 
