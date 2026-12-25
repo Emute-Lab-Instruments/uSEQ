@@ -18,7 +18,7 @@ static const NVGcolor kLedPink = nvgRGB(0xff, 0x2e, 0xa6);
 static const NVGcolor kLedBlue = nvgRGB(0x29, 0xb2, 0xef);
 } // namespace colours
 
-// Myriad-style LEDs: pink for CV outputs, blue for gate outputs.
+// Single-colour pink LED (the Mini8o "linked" light).
 template <typename TBase = GrayModuleLightWidget>
 struct TPinkLight : TBase
 {
@@ -47,8 +47,25 @@ inline std::shared_ptr<window::Font> anybodyLight()
     return APP->window->loadFont(asset::plugin(pluginInstance, "res/fonts/Anybody-Light.ttf"));
 }
 
-// Black background, the Emute Lab logo centred between the top screws, and
-// the module name spaced out at the bottom.
+// Panels this narrow (4 HP) have one screw at the top left and one at the
+// bottom right, so the logo and name go beside them, not between them.
+inline bool isNarrowPanel(Vec size) { return px2mm(size.x) < 30.f; }
+
+inline void drawLogo(NVGcontext* vg, const std::shared_ptr<window::Svg>& logo, float xPx,
+                     float yPx, float wPx)
+{
+    if (!logo || !logo->handle || logo->handle->width <= 0 || wPx <= 0)
+        return;
+    const float s = wPx / logo->handle->width;
+    nvgSave(vg);
+    nvgTranslate(vg, xPx, yPx);
+    nvgScale(vg, s, s);
+    window::svgDraw(vg, logo->handle);
+    nvgRestore(vg);
+}
+
+// Black background, the Emute Lab logo at the top and the module name
+// spaced out at the bottom, both kept clear of the screws.
 inline void drawEmutePanel(NVGcontext* vg, Vec size, const std::shared_ptr<window::Svg>& logo,
                            const char* name)
 {
@@ -57,19 +74,18 @@ inline void drawEmutePanel(NVGcontext* vg, Vec size, const std::shared_ptr<windo
     nvgFillColor(vg, colours::kPanel);
     nvgFill(vg);
 
-    if (logo && logo->handle && logo->handle->width > 0)
+    const bool narrow = isNarrowPanel(size);
+    if (narrow)
     {
-        // Leave the screws (5-10 mm from each edge) clear.
+        // Below the top-left screw, nearly full width.
+        const float w = size.x - mm2px(4.f);
+        drawLogo(vg, logo, (size.x - w) / 2, mm2px(6.6f), w);
+    }
+    else
+    {
+        // Between the top screws (5-10 mm from each edge).
         const float w = mm2px(std::min(24.f, px2mm(size.x) - 22.f));
-        if (w > 0)
-        {
-            const float s = w / logo->handle->width;
-            nvgSave(vg);
-            nvgTranslate(vg, (size.x - w) / 2, mm2px(2.2f));
-            nvgScale(vg, s, s);
-            window::svgDraw(vg, logo->handle);
-            nvgRestore(vg);
-        }
+        drawLogo(vg, logo, (size.x - w) / 2, mm2px(2.2f), w);
     }
 
     std::shared_ptr<window::Font> light = anybodyLight();
@@ -78,10 +94,41 @@ inline void drawEmutePanel(NVGcontext* vg, Vec size, const std::shared_ptr<windo
         nvgFontFaceId(vg, light->handle);
         nvgFillColor(vg, colours::kPink);
         nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
-        nvgFontSize(vg, 13.f);
-        nvgTextLetterSpacing(vg, 2.f);
-        nvgText(vg, size.x / 2, size.y - mm2px(4.9f), name, nullptr);
+        nvgFontSize(vg, narrow ? 10.f : 13.f);
+        nvgTextLetterSpacing(vg, narrow ? 1.f : 2.f);
+        nvgText(vg, size.x / 2, size.y - mm2px(narrow ? 8.4f : 4.9f), name, nullptr);
         nvgTextLetterSpacing(vg, 0.f);
+    }
+}
+
+// Screws: four, or two (top left, bottom right) on a narrow panel.
+inline void addPanelScrews(ModuleWidget* w)
+{
+    const float right = w->box.size.x - 2 * RACK_GRID_WIDTH;
+    const float bottom = RACK_GRID_HEIGHT - RACK_GRID_WIDTH;
+    w->addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, 0)));
+    w->addChild(createWidget<ScrewBlack>(Vec(right, bottom)));
+    if (!isNarrowPanel(w->box.size))
+    {
+        w->addChild(createWidget<ScrewBlack>(Vec(right, 0)));
+        w->addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, bottom)));
+    }
+}
+
+// Two-colour output LED brightness: pink for the positive part of the output
+// voltage, blue for the negative part. `v` is the engine's 0..1 output;
+// `bipolar` says whether 0..1 maps to a range centred on 0 V.
+inline void bipolarLedLevels(float v, bool bipolar, float& pink, float& blue)
+{
+    if (bipolar)
+    {
+        pink = std::max(0.f, v * 2.f - 1.f);
+        blue = std::max(0.f, 1.f - v * 2.f);
+    }
+    else
+    {
+        pink = v;
+        blue = 0.f;
     }
 }
 

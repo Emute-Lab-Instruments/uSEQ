@@ -1,4 +1,4 @@
-// uSEQ-Mini8o for VCV Rack: an 8 HP expander with 8 bipolar CV outputs,
+// uSEQ-Mini8o for VCV Rack: a 4 HP expander with 8 bipolar CV outputs,
 // copying the uSeqMini8o hardware. Placed next to a uSEQ-VCV module (either
 // side, up to 4) it joins that module's expander ring: it runs its own
 // engine, takes time and inputs from the main module, and runs the code
@@ -124,16 +124,7 @@ struct Mini8oModule : Module
             {
                 const float v = cvCur[i];
                 float pink, blue;
-                if (voltage == 1)
-                {
-                    pink = v;
-                    blue = 0.f;
-                }
-                else
-                {
-                    pink = std::max(0.f, v * 2.f - 1.f);
-                    blue = std::max(0.f, 1.f - v * 2.f);
-                }
+                bipolarLedLevels(v, voltage != 1, pink, blue);
                 if (clash)
                 {
                     pink = blinkOn ? 1.f : 0.f;
@@ -216,19 +207,24 @@ RingSlot* mini8oSlot(Module* m)
 
 // ── Widgets ────────────────────────────────────────────────────────────────
 
+// One column of jacks at the same heights as the uSEQ-VCV module's rows, so
+// a9 lines up with a1 when the modules sit side by side.
 namespace mini8o_layout
 {
-const int kHp         = 8;
-const float kColX[2]  = {11.4f, 29.2f}; // mm, two columns of four
-const float kFirstY   = 50.0f;
-const float kRowPitch = 16.5f;
+const int kHp         = 4;
+const float kJackX    = 12.4f; // mm; output names in the gutter to the left
+const float kLabelX   = 3.6f;
+const float kFirstY   = 45.0f; // = uSEQ-VCV layout::kFirstRowY
+const float kRowPitch = 9.6f;  // = uSEQ-VCV layout::kRowPitch
 const float kRingR    = 4.6f;
+const float kLinkY    = 17.0f;
+const float kStatusY  = 38.5f; // = uSEQ-VCV column headings
 } // namespace mini8o_layout
 
 static Vec mini8oJackMm(int i)
 {
     using namespace mini8o_layout;
-    return Vec(kColX[i / 4], kFirstY + kRowPitch * (i % 4));
+    return Vec(kJackX, kFirstY + kRowPitch * i);
 }
 
 struct Mini8oPanel : Widget
@@ -253,28 +249,28 @@ struct Mini8oPanel : Widget
         nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
 
         // Status: range, or why there isn't one.
-        nvgFontSize(vg, 8.f);
+        nvgFontSize(vg, 6.8f);
         std::string status = "a9-a16";
         if (module)
         {
             const int first = module->core.first();
             if (!module->core.linked())
-                status = "not linked";
+                status = "UNLINKED";
             else if (module->core.clash())
-                status = "range clash";
+                status = "CLASH";
             else if (first)
                 status = string::f("a%d-a%d", first, first + 7);
             else
-                status = "no range";
+                status = "NO RANGE";
         }
-        nvgText(vg, box.size.x / 2, mm2px(30.f), status.c_str(), nullptr);
+        nvgText(vg, box.size.x / 2, mm2px(mini8o_layout::kStatusY), status.c_str(), nullptr);
 
-        // Output names above the jacks.
-        nvgFontSize(vg, 7.f);
+        // Output names in the left gutter.
+        nvgFontSize(vg, 6.4f);
         for (int i = 0; i < Mini8oModule::N; i++)
         {
             const std::string label = module ? module->outputLabel(i) : string::f("a%d", 9 + i);
-            const Vec p = mm2px(mini8oJackMm(i).plus(Vec(0, -7.0f)));
+            const Vec p = mm2px(Vec(mini8o_layout::kLabelX, mini8oJackMm(i).y));
             nvgText(vg, p.x, p.y, label.c_str(), nullptr);
         }
         Widget::draw(args);
@@ -299,16 +295,13 @@ struct Mini8oWidget : ModuleWidget
             addOutput(createOutputCentered<PJ301MPort>(mm2px(jack), module,
                                                        Mini8oModule::CV_OUT + i));
             addChild(createLightCentered<SmallLight<TPinkBlueLight<>>>(
-                mm2px(jack.plus(Vec(5.6f, -4.3f))), module, Mini8oModule::OUT_LIGHT + 2 * i));
+                mm2px(jack.plus(Vec(5.0f, -4.3f))), module, Mini8oModule::OUT_LIGHT + 2 * i));
         }
         addChild(createLightCentered<SmallLight<TPinkLight<>>>(
-            mm2px(Vec(px2mm(box.size.x) / 2, 24.5f)), module, Mini8oModule::LINK_LIGHT));
+            mm2px(Vec(px2mm(box.size.x) / 2, mini8o_layout::kLinkY)), module,
+            Mini8oModule::LINK_LIGHT));
 
-        addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, 0)));
-        addChild(createWidget<ScrewBlack>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
-        addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
-        addChild(createWidget<ScrewBlack>(
-            Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+        addPanelScrews(this);
     }
 
     void appendContextMenu(Menu* menu) override

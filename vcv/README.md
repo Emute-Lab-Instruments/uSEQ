@@ -25,7 +25,7 @@ editor exactly like the hardware.
 
 ## uSEQ-Mini8o expanders
 
-`uSEQ-Mini8o` (8 HP, 8 bipolar CV outputs, copying the uSeqMini8o hardware)
+`uSEQ-Mini8o` (4 HP, 8 bipolar CV outputs in one column lined up with the main module's rows, copying the uSeqMini8o hardware)
 adds outputs to a uSEQ-VCV module. Place up to 4 of them touching the
 uSEQ-VCV module, on either side. They behave like the planned hardware
 expander ring (`docs/mini8o-expander-plan.md`):
@@ -61,7 +61,7 @@ Code for `a9` and up only works in VCV Rack until the hardware ring exists.
 
 Drawn in code in the style of the Emute Lab Myriad
 faceplate (`graphics/myriad`, Faceplate V5b): black, Anybody type in pink, blue text on the display,
-the Emute Lab logo, white rings marking outputs, pink LEDs on CV outputs and
+the Emute Lab logo, white rings marking outputs, two-colour LEDs on CV outputs (pink for positive voltage, blue for negative) and
 blue on gate outputs. `res/fonts/Anybody-*.ttf` are static Medium/Light
 instances of the variable Anybody font (SIL OFL 1.1, `Anybody-OFL.txt`);
 nanovg can only use a variable font's default (Thin) instance.

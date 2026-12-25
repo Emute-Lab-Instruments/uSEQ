@@ -41,7 +41,8 @@ struct USeqModule : Module
     enum ParamIds { NUM_PARAMS };
     enum InputIds { GATE_IN, CV_IN = GATE_IN + N, NUM_INPUTS = CV_IN + N };
     enum OutputIds { CV_OUT, GATE_OUT = CV_OUT + N, NUM_OUTPUTS = GATE_OUT + N };
-    enum LightIds { CV_LIGHT, GATE_LIGHT = CV_LIGHT + N, NUM_LIGHTS = GATE_LIGHT + N };
+    // Two lights per CV output (pink: positive, blue: negative), one per gate.
+    enum LightIds { CV_LIGHT, GATE_LIGHT = CV_LIGHT + 2 * N, NUM_LIGHTS = GATE_LIGHT + N };
 
     // ── Settings (context menu, saved in the patch) ──────────────────────
     int frameRateIndex = kDefaultFrameRate;
@@ -303,7 +304,10 @@ struct USeqModule : Module
             const float dt = args.sampleTime * lightDivider.getDivision();
             for (int i = 0; i < N; i++)
             {
-                lights[CV_LIGHT + i].setBrightnessSmooth(cvCur[i], dt);
+                float pink, blue;
+                bipolarLedLevels(cvCur[i], cvRange == 1, pink, blue);
+                lights[CV_LIGHT + 2 * i].setBrightnessSmooth(pink, dt);
+                lights[CV_LIGHT + 2 * i + 1].setBrightnessSmooth(blue, dt);
                 lights[GATE_LIGHT + i].setBrightnessSmooth(gateCur[i] ? 1.f : 0.f, dt);
             }
         }
@@ -564,19 +568,15 @@ struct USeqWidget : ModuleWidget
 
                 const Vec lightPos = mm2px(Vec(x + 5.0f, y - 4.3f));
                 if (col.lightId == USeqModule::CV_LIGHT)
-                    addChild(createLightCentered<SmallLight<TPinkLight<>>>(
-                        lightPos, module, col.lightId + i));
+                    addChild(createLightCentered<SmallLight<TPinkBlueLight<>>>(
+                        lightPos, module, col.lightId + 2 * i));
                 else if (col.lightId == USeqModule::GATE_LIGHT)
                     addChild(createLightCentered<SmallLight<BlueLight>>(
                         lightPos, module, col.lightId + i));
             }
         }
 
-        addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, 0)));
-        addChild(createWidget<ScrewBlack>(Vec(box.size.x - 2 * RACK_GRID_WIDTH, 0)));
-        addChild(createWidget<ScrewBlack>(Vec(RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
-        addChild(createWidget<ScrewBlack>(
-            Vec(box.size.x - 2 * RACK_GRID_WIDTH, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
+        addPanelScrews(this);
     }
 
     void appendContextMenu(Menu* menu) override
