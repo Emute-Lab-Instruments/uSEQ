@@ -1973,6 +1973,120 @@ TEST_CASE("Graph builder: euclid", "[signal_engine][graph_builder][euclid]") {
     }
 }
 
+// ── FM function generator tests ────────────────────────────────────────────
+
+namespace {
+// Literal port of MEMLNaut-NISPS modes/AudioApps/FMPatternGen.hpp (FMOp,
+// fmPair), with the Elysiamorfs output normalisation (v + 1) * 0.5.
+struct RefFMOp {
+    double prevOutput = 0.0;
+    double process(double phase, double modIn, double freqMul,
+                   double modIndex, double fbLevel) {
+        double p = std::fmod(phase * freqMul + modIndex * modIn +
+                             fbLevel * prevOutput, 1.0);
+        if (p < 0.0) p += 1.0;
+        double out = std::sin(6.28318530717958647692 * p);
+        prevOutput = out;
+        return out;
+    }
+};
+
+double ref_fm_unipolar(double carrier, double mod, double index, double phase) {
+    RefFMOp carrier_op, modulator_op;
+    double mod_out = modulator_op.process(phase, 0.0, mod, 0.0, 0.0);
+    double v = carrier_op.process(phase, mod_out, carrier, index, 0.0);
+    return (v + 1.0) * 0.5;
+}
+}  // namespace
+
+TEST_CASE("Graph builder: fm", "[signal_engine][graph_builder][fm]") {
+    SECTION("matches the MEMLNaut fmPair reference across phases and settings") {
+        // Elysiamorfs ranges: carrier 0.03-0.125, modulator 0.06-0.25,
+        // index 0-4; plus integer ratios and a larger index.
+        const double settings[][3] = {
+            {0.03125, 0.0625, 0.0}, {0.125, 0.25, 4.0}, {0.1, 0.2, 2.0},
+            {0.07, 0.13, 1.3},      {1.0, 2.0, 2.0},    {3.0, 1.0, 7.5},
+        };
+        const double phases[] = {0.0, 0.01, 0.125, 0.3, 0.5, 0.77, 0.999};
+        for (const auto& s : settings) {
+            for (double p : phases) {
+                char src[160];
+                snprintf(src, sizeof(src), "(fm %.17g %.17g %.17g %.17g)",
+                         s[0], s[1], s[2], p);
+                INFO(src);
+                REQUIRE(eval_at(src, 0.0) ==
+                        Approx(ref_fm_unipolar(s[0], s[1], s[2], p)).margin(1e-6));
+            }
+        }
+    }
+
+    SECTION("index 0 is a plain sine at the carrier ratio, in [0, 1]") {
+        REQUIRE(eval_at("(fm 1 1 0 0.25)", 0.0) == Approx(1.0).margin(1e-9));
+        REQUIRE(eval_at("(fm 1 1 0 0.75)", 0.0) == Approx(0.0).margin(1e-9));
+        REQUIRE(eval_at("(fm 1 1 0 0.0)", 0.0) == Approx(0.5).margin(1e-9));
+        REQUIRE(eval_at("(fm 0.25 7 0 1.0)", 0.0) == Approx(1.0).margin(1e-9));
+    }
+
+    SECTION("b/fm is bipolar, u/fm matches the bare form") {
+        REQUIRE(eval_at("(b/fm 1 1 0 0.25)", 0.0) == Approx(1.0).margin(1e-9));
+        REQUIRE(eval_at("(b/fm 1 1 0 0.75)", 0.0) == Approx(-1.0).margin(1e-9));
+        REQUIRE(eval_at("(b/fm 0.1 0.2 2 0.3)", 0.0) ==
+                Approx(ref_fm_unipolar(0.1, 0.2, 2, 0.3) * 2.0 - 1.0).margin(1e-6));
+        REQUIRE(eval_at("(u/fm 0.1 0.2 2 0.3)", 0.0) ==
+                Approx(eval_at("(fm 0.1 0.2 2 0.3)", 0.0)).margin(1e-12));
+    }
+
+    SECTION("driven by bar, the same shape repeats every bar") {
+        // 120 bpm, 4/4: one bar = 2 s. bar phase 0.25 at t = 0.5.
+        const double expected = ref_fm_unipolar(0.1, 0.2, 2.0, 0.25);
+        REQUIRE(eval_at("(fm 0.1 0.2 2 bar)", 0.5) == Approx(expected).margin(1e-6));
+        REQUIRE(eval_at("(fm 0.1 0.2 2 bar)", 2.5) == Approx(expected).margin(1e-6));
+        REQUIRE(eval_at("(fm 0.1 0.2 2 bar)", 10.5) == Approx(expected).margin(1e-6));
+    }
+
+    SECTION("composes with time warps (Elysiamorfs phasorMul and phaseOffset)") {
+        // 120 bpm, 4/4, t = 0.5 s: bar = 0.25, (fast 2 bar) = 0.5.
+        REQUIRE(eval_at("(fm 0.1 0.2 2 (fast 2 bar))", 0.5) ==
+                Approx(ref_fm_unipolar(0.1, 0.2, 2.0, 0.5)).margin(1e-6));
+        // Elysiamorfs: frac(bar * phasorMul + phaseOffset), offset in cycles.
+        REQUIRE(eval_at("(fm 0.1 0.2 2 (frac (+ (fast 2 bar) 0.25)))", 0.5) ==
+                Approx(ref_fm_unipolar(0.1, 0.2, 2.0, 0.75)).margin(1e-6));
+        // shift offsets time in seconds: t' = 0.75 s -> bar = 0.375.
+        REQUIRE(eval_at("(fm 0.1 0.2 2 (shift 0.25 bar))", 0.5) ==
+                Approx(ref_fm_unipolar(0.1, 0.2, 2.0, 0.375)).margin(1e-6));
+    }
+
+    SECTION("parameters can be signals") {
+        // index driven by another expression: (* 2 1) == 2
+        REQUIRE(eval_at("(fm 0.1 0.2 (* 2 1) 0.3)", 0.0) ==
+                Approx(ref_fm_unipolar(0.1, 0.2, 2.0, 0.3)).margin(1e-6));
+    }
+
+    SECTION("documented examples compile and stay in range") {
+        const char* examples[] = {
+            "(fm 0.1 0.2 2 bar)",
+            "(fm 0.125 0.25 4 (fast 2 bar))",
+            "(fm 0.1 0.2 2 (frac (+ (fast 2 bar) 0.25)))",
+            "(b/fm 1 2 1.5 phrase)",
+        };
+        for (const char* ex : examples) {
+            for (double t : {0.0, 0.37, 1.9, 7.25}) {
+                INFO(ex << " at t=" << t);
+                const double v = eval_at(ex, t);
+                REQUIRE(v != -99999.0);
+                REQUIRE(v >= -1.0);
+                REQUIRE(v <= 1.0);
+            }
+        }
+    }
+
+    SECTION("needs exactly four values") {
+        REQUIRE(eval_at("(fm 0.1 0.2 2)", 0.0) == -99999.0);
+        REQUIRE(eval_at("(fm)", 0.0) == -99999.0);
+        REQUIRE(eval_at("(fm 0.1 0.2 2 bar 1)", 0.0) == -99999.0);
+    }
+}
+
 // ── Seq / from-list Tests ───────────────────────────────────────────────────
 
 TEST_CASE("Graph builder: seq and from-list", "[signal_engine][graph_builder][seq]") {

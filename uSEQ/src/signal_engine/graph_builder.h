@@ -312,6 +312,7 @@ struct GraphBuilder {
     uint16_t compile_step(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_gates(SymbolID op, TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_euclid(TokenStream& ts, Scope& scope, TimeContext& ctx);
+    uint16_t compile_fm(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_seq(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_interp(TokenStream& ts, Scope& scope, TimeContext& ctx);
     uint16_t compile_dm(TokenStream& ts, Scope& scope, TimeContext& ctx);

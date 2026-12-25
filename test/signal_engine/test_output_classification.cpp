@@ -66,6 +66,10 @@ TEST_CASE("Classification: euclid pattern is pure", "[classification]") {
     REQUIRE(classify("(euclid 8 3 beat)") == OutputClass::Pure);
 }
 
+TEST_CASE("Classification: fm function generator is pure", "[classification]") {
+    REQUIRE(classify("(fm 0.1 0.2 2 bar)") == OutputClass::Pure);
+}
+
 TEST_CASE("Classification: step with data table is pure", "[classification]") {
     REQUIRE(classify("(step [0.2 0.5 0.8])") == OutputClass::Pure);
 }

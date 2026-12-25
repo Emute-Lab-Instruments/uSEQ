@@ -96,6 +96,7 @@ static const SignalCase kSignalCases[] = {
     {"trigs", "signal", "(trigs [1 0] beat)", "(trigs)", "(trigs [1] 0.5 beat 1)"},
     {"euclid", "signal", "(euclid 8 3 beat)", "(euclid 3)", "(euclid 8 3 0.5 1 beat 9)"},
     {"eu", "signal", "(eu 8 3 beat)", "(eu 3)", "(eu 8 3 0.5 1 beat 9)"},
+    {"fm", "signal", "(fm 0.1 0.2 2 bar)", "(fm 0.1 0.2 2)", "(fm 0.1 0.2 2 bar 1)"},
     {"seq", "signal", "(seq [1 2] beat)", "(seq)", "(seq [1 2] beat 1)"},
     {"from-list", "signal", "(from-list [1 2] beat)", "(from-list)", "(from-list [1 2] beat 1)"},
     {"interp", "signal", "(interp [1 2] beat)", "(interp)", "(interp [1 2] beat 1)"},

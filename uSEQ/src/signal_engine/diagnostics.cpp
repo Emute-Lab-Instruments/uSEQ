@@ -60,7 +60,7 @@ static const char* const builtin_names[] = {
     "sin", "cos", "tan", "abs", "floor", "ceil", "sqrt", "neg", "frac",
     "usin", "ucos", "bi-to-uni", "uni-to-bi",
     "min", "max", "pow", "expt", "mod", "pulse", "clamp", "lerp", "scale",
-    "tri", "sqr", "step", "gates", "trigs", "euclid", "eu",
+    "tri", "sqr", "step", "gates", "trigs", "euclid", "eu", "fm",
     "seq", "from-list", "interp", "flatseq", "dm", "range", "gatesw",
     "random", "index-rand", "loop-at", "rpulse", "rstep", "ridx", "rwarp",
     "time-as", "fast", "slow", "offset", "shift",

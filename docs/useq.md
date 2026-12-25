@@ -500,6 +500,25 @@ Demaine, E.D., Gomez-Martin, F., Meijer, H., Rappaport, D., Taslakian, P., Touss
 (d2 (euclid 16 5 0.1 bar))       ; short gates
 (d3 (euclid 16 7 0.5 2 bar))     ; rotated right by 2 steps
 ```
+## `fm <carrier> <modulator> <index> <phasor>`
+
+A slow two-operator FM function generator (after the MEMLNaut Elysiamorfs mode). A modulator sine, running at `modulator` cycles per phasor cycle, bends the phase of a carrier sine running at `carrier` cycles per phasor cycle. Output is 0 - 1; use `b/fm` for -1 - 1.
+
+| Parameter | Description | Range |
+| --- | --- | --- |
+| carrier | carrier cycles per phasor cycle; small values give slow shapes | any |
+| modulator | modulator cycles per phasor cycle | any |
+| index | modulation depth | >= 0 |
+| phasor | the phasor driving the generator | any |
+
+With non-integer ratios the shape restarts each time the phasor wraps.
+
+```
+(a1 (fm 0.1 0.2 2 bar))                            ; slow shape, restarts each bar
+(a2 (fm 0.125 0.25 4 (fast 2 bar)))                ; twice per bar, deeper modulation
+(a3 (fm 0.1 0.2 2 (frac (+ (fast 2 bar) 0.25))))   ; quarter-cycle phase offset
+(a4 (b/fm 1 2 1.5 phrase))                         ; bipolar
+```
 # Scheduling
 
 The scheduler runs a statement periodically.  This might be needed for stateful functions that require regular periodic updates

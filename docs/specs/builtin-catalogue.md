@@ -58,7 +58,7 @@ The executable catalogue covers the complete named surface:
   `loop-at`, `eval-at-time`;
 - control: `if`, `let`, `do`, `scope`, `for`, `while`, and immediately-called
   `fn`/`lambda`;
-- pattern/data: `step`, `gates`, `trigs`, `euclid`/`eu`, `seq`/`from-list`,
+- pattern/data: `step`, `gates`, `trigs`, `euclid`/`eu`, `fm`, `seq`/`from-list`,
   `interp`/`flatseq`, `dm`, `range`, `gatesw`, `random`, `index-rand`,
   `rpulse`, `rstep`, `ridx`, `rwarp`;
 - state: `integrate`, `phasor`, modifier-specialized waveform callables such as
@@ -88,6 +88,23 @@ first; `K` is the number of hits. Optional values stack immediately before the
 driving phasor, with rotation nearest it. The phasor is wrapped into `[0, 1)`,
 and rotation shifts the pattern right by whole steps, wrapping modulo `N` for
 any value, including negative ones.
+
+**FM function generator.** `fm` is a pure two-operator FM shaper driven by
+a final phasor, after the MEMLNaut Elysiamorfs pattern generator:
+
+```text
+fm carrier modulator index phasor
+  mod = sin(2π · frac(phasor · modulator))
+  out = sin(2π · frac(phasor · carrier + index · mod))
+```
+
+`carrier` and `modulator` are cycles per phasor period and `index` is the
+modulation depth in cycles; all four arguments may be signals. The bare form
+and `u/fm` return `(out + 1) / 2` in `[0, 1]`; `b/fm` returns `out` in
+`[-1, 1]`. `fm` holds no state (there is no feedback term), so it composes
+with time substitution. With non-integer ratios the output restarts when the
+phasor wraps; cycle-fraction phase offsets are written
+`(frac (+ phasor offset))`, since `shift` offsets time in seconds.
 
 ### 2.2 Leaf and runtime-generated names
 

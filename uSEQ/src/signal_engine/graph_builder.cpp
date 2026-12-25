@@ -209,6 +209,7 @@ void GraphBuilder::init_form_table() {
     add(sym.from_list,    &GraphBuilder::compile_seq);      // alias
     add(sym.euclid,       &GraphBuilder::compile_euclid);
     add(sym.eu,           &GraphBuilder::compile_euclid);   // alias
+    add(sym.fm,           &GraphBuilder::compile_fm);
     add(sym.interp,       &GraphBuilder::compile_interp);
     add(sym.flatseq,      &GraphBuilder::compile_interp);   // alias
     add(sym.dm,           &GraphBuilder::compile_dm);
@@ -2033,6 +2034,61 @@ uint16_t GraphBuilder::compile_euclid(TokenStream& ts, Scope& scope, TimeContext
 
     // result = hit ? gate : 0
     return pool.make_select(hit, gate, pool.make_const(0.0));
+}
+
+uint16_t GraphBuilder::compile_fm(TokenStream& ts, Scope& scope, TimeContext& ctx) {
+    // (fm carrier modulator index phasor)
+    //
+    // Slow two-operator FM function generator, after the MEMLNaut
+    // Elysiamorfs FMPatternGen pair (feedback fixed at 0):
+    //   mod = sin(2pi * frac(phasor * modulator))
+    //   out = sin(2pi * frac(phasor * carrier + index * mod))
+    // carrier and modulator are cycles per phasor period; index is the
+    // modulation depth in cycles. The bare form returns [0, 1] (as
+    // Elysiamorfs sends it); b/fm returns [-1, 1]. Pure: no state, so it
+    // composes with time warps and can be visualised ahead of time.
+    // With non-integer ratios the output resets when the phasor wraps,
+    // matching the original's wrapped bar phasor.
+    static const char* const kFmUsage = "Try: (fm 0.1 0.2 2 bar)";
+    static const char* const kFmArity =
+        "fm needs four values: carrier ratio, modulator ratio, index, and a final phasor";
+
+    uint16_t args[4];
+    for (int i = 0; i < 4; ++i) {
+        if (ts.peek().kind == TokenKind::RParen) {
+            return report_error_at_cat(DiagnosticCategory::Arity,
+                0, 0, kFmArity, kFmUsage);
+        }
+        args[i] = compile_expr(ts, scope, ctx);
+        if (args[i] == NODE_NONE) return NODE_NONE;
+    }
+    if (ts.peek().kind != TokenKind::RParen) {
+        return report_error_at_cat(DiagnosticCategory::Arity,
+            0, 0, "fm got more values than expected", kFmUsage);
+    }
+    const uint16_t carrier = args[0];
+    const uint16_t modulator = args[1];
+    const uint16_t index = args[2];
+    const uint16_t phase = args[3];
+
+    constexpr Sample FULL_TURN_RADIANS = 6.28318530717958647692;
+    const uint16_t two_pi = pool.make_const(FULL_TURN_RADIANS);
+
+    // Wrap each operator's phase to [0, 1) before scaling to radians, so the
+    // sin argument stays small (float precision on the RP2040).
+    uint16_t mod_turns = pool.make_unary(NodeOp::Frac,
+        pool.make_binop(NodeOp::Mul, phase, modulator));
+    uint16_t mod_out = pool.make_unary(NodeOp::Sin,
+        pool.make_binop(NodeOp::Mul, mod_turns, two_pi));
+
+    uint16_t car_turns = pool.make_unary(NodeOp::Frac,
+        pool.make_binop(NodeOp::Add,
+            pool.make_binop(NodeOp::Mul, phase, carrier),
+            pool.make_binop(NodeOp::Mul, index, mod_out)));
+    uint16_t car_out = pool.make_unary(NodeOp::Sin,
+        pool.make_binop(NodeOp::Mul, car_turns, two_pi));
+
+    return pool.make_unary(NodeOp::BiToUni, car_out);
 }
 
 uint16_t GraphBuilder::compile_seq(TokenStream& ts, Scope& scope, TimeContext& ctx) {
