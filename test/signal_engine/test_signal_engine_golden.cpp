@@ -467,7 +467,10 @@ TEST_CASE("Golden semantics: waveform and sequence helpers",
                {{0.0, 0.0}, {0.125, 0.5}, {0.25, 1.0}, {0.375, 0.5}});
     check_expr("gates follows pattern", "(gates [1 0 1 0] beat)", {{0.0, 1.0}, {0.125, 0.0}});
     check_expr("trigs aliases gates", "(trigs [1 0 1 0] beat)", {{0.0, 1.0}, {0.125, 0.0}});
-    check_expr("euclid distributes hits", "(euclid 3 8 beat)", {{0.0, 1.0}, {0.125, 0.0}});
+    check_expr("euclid distributes hits", "(euclid 8 3 beat)",
+               {{0.0, 1.0}, {0.125, 0.0}, {0.1875, 1.0}});
+    check_expr("euclid keeps its pattern past the first bar", "(euclid 8 3 bar)",
+               {{2.0, 1.0}, {2.25, 0.0}, {2.75, 1.0}, {4.5, 0.0}, {5.5, 1.0}});
 }
 
 TEST_CASE("Golden semantics: top-level cells, functions, and reactivity",

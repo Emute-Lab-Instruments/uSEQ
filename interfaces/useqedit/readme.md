@@ -53,7 +53,7 @@ uSEQ Edit saves (overwrites) the file every time you make a change.
 uSEQ will send a waveform back to the client computer over USB when you use the outputs s1-8. For example
 
 ```
-(s1 (euclid bar 13 4))
+(s1 (euclid 13 4 bar))
 ```
 sends a euclidean gate sequence on serial channel 1
 

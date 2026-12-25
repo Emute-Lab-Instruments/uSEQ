@@ -479,9 +479,9 @@ Turn a phasor into an integer counter
 | offset | Optional. the point to start the counter from | any |
 
 
-## `euclid <phasor> <n> <k> (<offset> = 0) (<pulseWidth> = 0.5)`
+## `euclid <n> <k> (<pulseWidth> = 0.5) (<rotation> = 0) <phasor>`
 
-Generate a sequence of gates based on euclidean sequencing.
+Generate a sequence of gates based on euclidean sequencing: `k` hits spread as evenly as possible across `n` steps.
 
 For more info: https://erikdemaine.org/papers/DeepRhythms_CGTA/paper.pdf
 
@@ -489,16 +489,16 @@ Demaine, E.D., Gomez-Martin, F., Meijer, H., Rappaport, D., Taslakian, P., Touss
 
 | Parameter | Description | Range |
 | --- | --- | --- |
-| phasor | A phasor | 0 - 1 |
-| n | the number of beats to fit into the period of the phasor | >0 |
-| k | the number of beats to fit, equally spaced, into n beats | >0 |
-| offset | Optional. A phase offset, measured in beats | >0 |
-| pulseWidth | Optional. Width of the gates | >0 and <1 |
+| n | the number of steps to fit into the period of the phasor | >0 |
+| k | the number of hits to spread across the n steps | 0 - n |
+| pulseWidth | Optional. Width of each gate, as a fraction of a step | >0 and <1 |
+| rotation | Optional (needs pulseWidth). Shifts the pattern right by this many whole steps | any |
+| phasor | Always last. The phasor driving the pattern, wrapped into 0 - 1 | any |
 
 ```
-(d1 (euclid bar 16 (step phrase 4 4) 2))
-(d2 (euclid bar 32 8 4 0.1))
-(d3 (euclid bar 16 6 (step (fast 4 phrase) 4)))
+(d1 (euclid 8 3 bar))            ; x..x..x.
+(d2 (euclid 16 5 0.1 bar))       ; short gates
+(d3 (euclid 16 7 0.5 2 bar))     ; rotated right by 2 steps
 ```
 # Scheduling
 

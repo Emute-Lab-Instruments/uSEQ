@@ -78,13 +78,16 @@ positional argument; `:duty` lives in the attached modifier block under
 signatures remain:
 
 ```text
-euclid hits total phasor
-euclid hits total pulse-width phasor
-euclid hits total pulse-width rotation phasor
+euclid N K phasor
+euclid N K pulse-width phasor
+euclid N K pulse-width rotation phasor
 ```
 
-`eu` has the same signatures. Hits come before total steps; optional values
-stack immediately before the driving phasor, with rotation nearest it.
+`eu` has the same signatures. `N` is the total number of steps and comes
+first; `K` is the number of hits. Optional values stack immediately before the
+driving phasor, with rotation nearest it. The phasor is wrapped into `[0, 1)`,
+and rotation shifts the pattern right by whole steps, wrapping modulo `N` for
+any value, including negative ones.
 
 ### 2.2 Leaf and runtime-generated names
 

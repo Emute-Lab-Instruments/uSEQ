@@ -1952,29 +1952,30 @@ uint16_t GraphBuilder::compile_gates(SymbolID op, TokenStream& ts,
 }
 
 uint16_t GraphBuilder::compile_euclid(TokenStream& ts, Scope& scope, TimeContext& ctx) {
-    // (euclid hits total phasor)
-    // (euclid hits total pulse-width phasor)
-    // (euclid hits total pulse-width rotation phasor)
-    // The driving phasor is always final. Rotation follows the historical
-    // engine convention: positive values rotate the pattern to the right.
+    // (euclid N K phasor)
+    // (euclid N K pulse-width phasor)
+    // (euclid N K pulse-width rotation phasor)
+    // N = total steps, K = hits. The driving phasor is always final and is
+    // wrapped into [0, 1). Rotation follows the historical engine convention:
+    // positive values rotate the pattern to the right by whole steps.
     if (ts.peek().kind == TokenKind::RParen) {
         return report_error_at_cat(DiagnosticCategory::Arity,
-            0, 0, "euclid needs hits, total steps, and a final phasor",
-            "Try: (euclid 3 8 beat)");
-    }
-    uint16_t active = compile_expr(ts, scope, ctx);
-    if (active == NODE_NONE) return NODE_NONE;
-    if (ts.peek().kind == TokenKind::RParen) {
-        return report_error_at_cat(DiagnosticCategory::Arity,
-            0, 0, "euclid needs total steps and a final phasor",
-            "Try: (euclid 3 8 beat)");
+            0, 0, "euclid needs total steps, hits, and a final phasor",
+            "Try: (euclid 8 3 beat)");
     }
     uint16_t total = compile_expr(ts, scope, ctx);
     if (total == NODE_NONE) return NODE_NONE;
     if (ts.peek().kind == TokenKind::RParen) {
         return report_error_at_cat(DiagnosticCategory::Arity,
+            0, 0, "euclid needs a number of hits and a final phasor",
+            "Try: (euclid 8 3 beat)");
+    }
+    uint16_t active = compile_expr(ts, scope, ctx);
+    if (active == NODE_NONE) return NODE_NONE;
+    if (ts.peek().kind == TokenKind::RParen) {
+        return report_error_at_cat(DiagnosticCategory::Arity,
             0, 0, "euclid needs a final phasor argument",
-            "Try: (euclid 3 8 beat)");
+            "Try: (euclid 8 3 beat)");
     }
 
     uint16_t pulse_width = pool.make_const(0.5);
@@ -1997,10 +1998,13 @@ uint16_t GraphBuilder::compile_euclid(TokenStream& ts, Scope& scope, TimeContext
     }
     if (phase == NODE_NONE) return NODE_NONE;
 
-    // scaled = phase * total
-    uint16_t scaled = pool.make_binop(NodeOp::Mul, phase, total);
+    // Wrap the phasor so patterns keep cycling when it runs outside [0, 1).
+    uint16_t wrapped = pool.make_unary(NodeOp::Frac, phase);
 
-    // step_idx = min(floor(scaled), total - 1)  — clamp for phase=1.0 edge case
+    // scaled = phase * total
+    uint16_t scaled = pool.make_binop(NodeOp::Mul, wrapped, total);
+
+    // step_idx = min(floor(scaled), total - 1)  — clamp for float edge cases
     uint16_t floored = pool.make_unary(NodeOp::Floor, scaled);
     uint16_t max_idx = pool.make_binop(NodeOp::Sub, total, pool.make_const(1.0));
     uint16_t step_idx = pool.make_binop(NodeOp::Min, floored, max_idx);
@@ -2008,10 +2012,14 @@ uint16_t GraphBuilder::compile_euclid(TokenStream& ts, Scope& scope, TimeContext
     // rem = scaled - step_idx  (fractional position within current step)
     uint16_t rem = pool.make_binop(NodeOp::Sub, scaled, step_idx);
 
-    // rotated_step = (step + total - rotation) % total
+    // rotated_step = (step - floor(rotation)) mod total, kept non-negative
+    // for any rotation (negative, or larger than total).
     uint16_t shifted_step = pool.make_binop(
-        NodeOp::Sub, pool.make_binop(NodeOp::Add, step_idx, total), rotation);
-    uint16_t rotated_step = pool.make_binop(NodeOp::Mod, shifted_step, total);
+        NodeOp::Sub, step_idx, pool.make_unary(NodeOp::Floor, rotation));
+    uint16_t wraps = pool.make_unary(NodeOp::Floor,
+        pool.make_binop(NodeOp::Div, shifted_step, total));
+    uint16_t rotated_step = pool.make_binop(
+        NodeOp::Sub, shifted_step, pool.make_binop(NodeOp::Mul, wraps, total));
 
     // idx = (rotated_step * active) % total
     uint16_t product = pool.make_binop(NodeOp::Mul, rotated_step, active);

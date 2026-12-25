@@ -1900,25 +1900,25 @@ static double eval_with_setup(const char* setup, const char* output_expr, double
 // ── Euclid Tests ────────────────────────────────────────────────────────────
 
 TEST_CASE("Graph builder: euclid", "[signal_engine][graph_builder][euclid]") {
-    // euclid(hits, total, [pulse-width], [rotation], phase)
-    SECTION("euclid 3 of 8 full pattern") {
+    // euclid(N total steps, K hits, [pulse-width], [rotation], phase)
+    SECTION("euclid 8 3 — 3 hits in 8 steps") {
         // Modular pattern: [1,0,0,1,0,0,1,0]
-        REQUIRE(eval_at("(euclid 3 8 0.0)", 0.0) == 1.0);
-        REQUIRE(eval_at("(euclid 3 8 0.125)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 3 8 0.25)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 3 8 0.375)", 0.0) == 1.0);
-        REQUIRE(eval_at("(euclid 3 8 0.5)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 3 8 0.625)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 3 8 0.75)", 0.0) == 1.0);
-        REQUIRE(eval_at("(euclid 3 8 0.875)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 3 0.0)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.125)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 3 0.25)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 3 0.375)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 3 0.625)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 3 0.75)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.875)", 0.0) == 0.0);
     }
 
-    SECTION("euclid 0 of 8 is always inactive") {
-        REQUIRE(eval_at("(euclid 0 8 0.0)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 0 8 0.5)", 0.0) == 0.0);
+    SECTION("euclid 8 0 is always inactive") {
+        REQUIRE(eval_at("(euclid 8 0 0.0)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 0 0.5)", 0.0) == 0.0);
     }
 
-    SECTION("euclid N of N — active at start of each step, gated by pulse width") {
+    SECTION("euclid N N — active at start of each step, gated by pulse width") {
         // With default pulse width 0.5, active in first half of each step
         REQUIRE(eval_at("(euclid 4 4 0.0)", 0.0) == 1.0);
         REQUIRE(eval_at("(euclid 4 4 0.25)", 0.0) == 1.0);
@@ -1926,25 +1926,50 @@ TEST_CASE("Graph builder: euclid", "[signal_engine][graph_builder][euclid]") {
         REQUIRE(eval_at("(euclid 4 4 0.75)", 0.0) == 1.0);
     }
 
-    SECTION("euclid 1 of 4") {
-        REQUIRE(eval_at("(euclid 1 4 0.0)", 0.0) == 1.0);
-        REQUIRE(eval_at("(euclid 1 4 0.25)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 1 4 0.5)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 1 4 0.75)", 0.0) == 0.0);
+    SECTION("euclid 4 1 — 1 hit in 4 steps") {
+        REQUIRE(eval_at("(euclid 4 1 0.0)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 4 1 0.25)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 4 1 0.5)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 4 1 0.75)", 0.0) == 0.0);
     }
 
     SECTION("four-argument form is pulse width") {
-        REQUIRE(eval_at("(euclid 1 4 0.1 0.02)", 0.0) == 1.0);
-        REQUIRE(eval_at("(euclid 1 4 0.1 0.03)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 4 1 0.1 0.02)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 4 1 0.1 0.03)", 0.0) == 0.0);
     }
 
     SECTION("five-argument form adds rotation before the phasor") {
-        REQUIRE(eval_at("(euclid 1 4 0.5 1 0.0)", 0.0) == 0.0);
-        REQUIRE(eval_at("(euclid 1 4 0.5 1 0.25)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 4 1 0.5 1 0.0)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 4 1 0.5 1 0.25)", 0.0) == 1.0);
+    }
+
+    SECTION("rotation wraps for negative and out-of-range values") {
+        // (euclid 8 3 ...) hits steps 0,3,6. Rotation 1 → 1,4,7.
+        REQUIRE(eval_at("(euclid 8 3 0.5 1 0.125)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5 1 0.875)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5 1 0.0)", 0.0) == 0.0);
+        // Rotation -1 → 7,2,5
+        REQUIRE(eval_at("(euclid 8 3 0.5 -1 0.875)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5 -1 0.25)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5 -1 0.0)", 0.0) == 0.0);
+        // Rotation 9 is the same as rotation 1; rotation 8 is the identity
+        REQUIRE(eval_at("(euclid 8 3 0.5 9 0.125)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5 9 0.0)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5 8 0.375)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 0.5 -17 0.875)", 0.0) == 1.0);
+    }
+
+    SECTION("phasor outside [0, 1) wraps instead of sticking on the last step") {
+        REQUIRE(eval_at("(euclid 8 3 1.0)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 1.125)", 0.0) == 0.0);
+        REQUIRE(eval_at("(euclid 8 3 1.375)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 2.75)", 0.0) == 1.0);
+        REQUIRE(eval_at("(euclid 8 3 -0.25)", 0.0) == 1.0);   // wraps to 0.75
+        REQUIRE(eval_at("(euclid 8 3 -0.125)", 0.0) == 0.0);  // wraps to 0.875
     }
 
     SECTION("phasor is required") {
-        REQUIRE(eval_at("(euclid 3 8)", 0.0) == -99999.0);
+        REQUIRE(eval_at("(euclid 8 3)", 0.0) == -99999.0);
     }
 }
 

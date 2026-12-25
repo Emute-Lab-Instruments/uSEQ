@@ -444,7 +444,7 @@ TEST_CASE("D1: Euclid 3/8 — 3 hits per 8 steps", "[e2e][rhythm]") {
     FirmwareTestHarness h;
     h.init();
     // 120 BPM → 1 beat = 500 ticks.
-    // euclid args: (euclid total active phase)
+    // euclid args: (euclid N K phase) — N total steps, K hits
     // 8 total steps, 3 active, driven by beat phasor.
     // Over one beat (one full cycle of the phasor), expect 3 rising edges
     // (each active step fires a gate with 50% pulse width).

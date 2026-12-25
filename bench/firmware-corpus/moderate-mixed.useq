@@ -7,6 +7,6 @@
 (a3 (env-follow (tri (fast 2 beat)) 20 4))
 (a4 (phasor (live-edit 1 :id "m2" :min 0.1 :max 8)))
 (d1 (pulse beat (live-edit 0.25 :id "m3" :min 0 :max 1)))
-(d2 (euclid 5 16 (fast (live-edit 1 :id "m4" :min 0.25 :max 4) bar)))
+(d2 (euclid 16 5 (fast (live-edit 1 :id "m4" :min 0.25 :max 4) bar)))
 (s1 (+ (step seq-b beat) (live-edit 0.4 :id "m5" :min 0 :max 1)))
 (s2 (lerp (usin bar) (ucos beat) (live-edit 0.5 :id "m6" :min 0 :max 1)))

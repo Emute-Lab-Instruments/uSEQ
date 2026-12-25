@@ -63,7 +63,7 @@ TEST_CASE("Classification: seq of constants is pure", "[classification]") {
 }
 
 TEST_CASE("Classification: euclid pattern is pure", "[classification]") {
-    REQUIRE(classify("(euclid 3 8 beat)") == OutputClass::Pure);
+    REQUIRE(classify("(euclid 8 3 beat)") == OutputClass::Pure);
 }
 
 TEST_CASE("Classification: step with data table is pure", "[classification]") {

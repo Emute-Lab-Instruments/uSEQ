@@ -253,7 +253,7 @@ TEST_CASE("Mutation fuzzing of valid expressions", "[fuzz][mutation]")
         "(define x 42)",
         "(a1 (* beat 0.5))",
         "(a1 (if (> beat 0.5) 1.0 0.0))",
-        "(a1 (euclid 3 8 beat))",
+        "(a1 (euclid 8 3 beat))",
         "(a2 (+ (sin t) 0.5))",
         "(d1 (sqr beat))",
         "(a1 (clamp beat 0.0 1.0))",

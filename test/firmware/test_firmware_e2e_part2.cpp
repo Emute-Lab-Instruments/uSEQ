@@ -24,7 +24,7 @@ TEST_CASE("Flash: save and reload produces identical outputs", "[e2e][flash]") {
 
     h1.eval("(define freq 440)");
     h1.eval("(a1 (sin (* t freq)))");
-    h1.eval("(d1 (euclid 3 8 beat))");
+    h1.eval("(d1 (euclid 8 3 beat))");
 
     h1.start_capture();
     h1.run_ticks(100);
@@ -56,7 +56,7 @@ TEST_CASE("Flash: save and reload produces identical outputs", "[e2e][flash]") {
 
     // Re-evaluate the output expressions (flash stores source, caller recompiles)
     h2.eval("(a1 (sin (* t freq)))");
-    h2.eval("(d1 (euclid 3 8 beat))");
+    h2.eval("(d1 (euclid 8 3 beat))");
 
     h2.start_capture();
     h2.run_ticks(100);
@@ -297,7 +297,7 @@ TEST_CASE("Multi-output: six outputs simultaneously", "[e2e][multi_output]") {
     h.eval("(a2 (cos beat))");              // cosine
     h.eval("(a3 (* beat 0.5))");             // ramp-ish (beat is 0..1 phasor)
     h.eval("(a4 0.75)");                     // constant
-    h.eval("(d1 (euclid 3 8 beat))");        // euclidean
+    h.eval("(d1 (euclid 8 3 beat))");        // euclidean
     h.eval("(d2 0.0)");                      // constant zero
 
     h.start_capture();
@@ -618,7 +618,7 @@ TEST_CASE("Performance: tick time under 1ms for ~50 node expression", "[e2e][per
     h.eval("(a1 (+ (sin beat) (* 0.3 (cos (* beat 2.0)))))");
     h.eval("(a2 (+ (* 0.5 (sin (* beat 3.0))) (* 0.25 (cos (* beat 5.0)))))");
     h.eval("(a3 (fast 2 (sin (* beat 0.5))))");
-    h.eval("(d1 (euclid 5 8 beat))");
+    h.eval("(d1 (euclid 8 5 beat))");
 
     // Warm up
     h.run_ticks(100);
@@ -653,8 +653,8 @@ TEST_CASE("Performance: complex patch all outputs finite", "[e2e][performance]")
     h.eval("(a2 (slow 2 (cos (* beat 3.0))))");
     h.eval("(a3 (+ (* 0.5 (sin beat)) (* 0.5 (cos beat))))");
     h.eval("(a4 (offset 0.25 (sin (* beat 2.0))))");
-    h.eval("(d1 (euclid 3 8 beat))");
-    h.eval("(d2 (euclid 5 16 beat))");
+    h.eval("(d1 (euclid 8 3 beat))");
+    h.eval("(d2 (euclid 16 5 beat))");
 
     h.start_capture();
     h.run_ticks(1000);
